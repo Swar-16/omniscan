@@ -4,11 +4,17 @@
 //! All OpenCV operations are strictly isolated behind imaging adapters and never leak
 //! into domain contracts or public interfaces (ADR-002, ADR-005).
 
+pub mod alignment;
 pub mod buffer;
 pub mod diagnostics;
 pub mod opencv_adapter;
 pub mod pipeline;
 pub mod preprocessing;
+
+pub use alignment::{
+    detect_fiducial_candidates, detect_fiducial_candidates_with_config, DetectorConfig,
+    FiducialCandidate, FiducialError, MAX_SURVIVING_CANDIDATES,
+};
 
 pub use buffer::{
     BinaryImage, GrayImage, ImageBuffer, PixelFormat, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXEL_BYTES,

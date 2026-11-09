@@ -1,5 +1,6 @@
 //! Typed top-level error definitions for OMNISCAN.
 
+use crate::imaging::alignment::FiducialError;
 use thiserror::Error;
 
 /// Detailed error causes for image abstraction and ingestion validation.
@@ -67,6 +68,12 @@ pub enum ImageError {
 impl From<ImageError> for OmniscanError {
     fn from(err: ImageError) -> Self {
         OmniscanError::ImageProcessing(err.to_string())
+    }
+}
+
+impl From<FiducialError> for OmniscanError {
+    fn from(err: FiducialError) -> Self {
+        OmniscanError::Alignment(err.to_string())
     }
 }
 
