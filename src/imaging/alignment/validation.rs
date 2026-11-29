@@ -74,15 +74,24 @@ impl AlignmentTransform {
     }
 
     /// Safely maps continuous scan pixel point (x, y) to canonical pixel point (u, v).
-    /// Returns `None` if the denominator is near-zero or non-finite.
+    /// Returns `None` if input coordinates are non-finite, or if the denominator is near-zero / non-finite.
     pub fn try_map_scan_to_canonical(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
         let denom = self.matrix[2][0] * x + self.matrix[2][1] * y + self.matrix[2][2];
         if !denom.is_finite() || denom.abs() <= 1.0e-12 {
             None
         } else {
             let u_num = self.matrix[0][0] * x + self.matrix[0][1] * y + self.matrix[0][2];
             let v_num = self.matrix[1][0] * x + self.matrix[1][1] * y + self.matrix[1][2];
-            Some((u_num / denom, v_num / denom))
+            let u = u_num / denom;
+            let v = v_num / denom;
+            if u.is_finite() && v.is_finite() {
+                Some((u, v))
+            } else {
+                None
+            }
         }
     }
 
@@ -102,8 +111,11 @@ impl AlignmentTransform {
     }
 
     /// Safely maps continuous canonical pixel point (u, v) back to scan pixel point (x, y).
-    /// Returns `None` if the denominator is near-zero or non-finite.
+    /// Returns `None` if input coordinates are non-finite, or if the denominator is near-zero / non-finite.
     pub fn try_map_canonical_to_scan(&self, u: f64, v: f64) -> Option<(f64, f64)> {
+        if !u.is_finite() || !v.is_finite() {
+            return None;
+        }
         let denom = self.inverse_matrix[2][0] * u
             + self.inverse_matrix[2][1] * v
             + self.inverse_matrix[2][2];
@@ -116,7 +128,13 @@ impl AlignmentTransform {
             let y_num = self.inverse_matrix[1][0] * u
                 + self.inverse_matrix[1][1] * v
                 + self.inverse_matrix[1][2];
-            Some((x_num / denom, y_num / denom))
+            let x = x_num / denom;
+            let y = y_num / denom;
+            if x.is_finite() && y.is_finite() {
+                Some((x, y))
+            } else {
+                None
+            }
         }
     }
 
@@ -142,6 +160,26 @@ pub fn validate_and_build_transform(
     let h = homography.h;
     let h_inv = homography.h_inv;
 
+    // Step 1: Finite Coefficient Check on H and H_inv
+    for row in &h {
+        for &val in row {
+            if !val.is_finite() {
+                return Err(AlignmentError::DegenerateGeometry {
+                    reason: "Non-finite coefficient in homography matrix H".to_string(),
+                });
+            }
+        }
+    }
+    for row in &h_inv {
+        for &val in row {
+            if !val.is_finite() {
+                return Err(AlignmentError::DegenerateGeometry {
+                    reason: "Non-finite coefficient in inverse homography matrix H_inv".to_string(),
+                });
+            }
+        }
+    }
+
     // Step 3: Canonical Domain Denominator Check
     // Outer canonical corners: [TL, TR, BR, BL]
     let canon_w = ref_width as f64;
@@ -158,6 +196,12 @@ pub fn validate_and_build_transform(
 
     for &(u, v) in &c_canon {
         let w_inv = h_inv[2][0] * u + h_inv[2][1] * v + h_inv[2][2];
+        if !w_inv.is_finite() {
+            return Err(AlignmentError::InvalidProjectiveDenominator {
+                domain: "canonical_domain".to_string(),
+                min_distance_px: 0.0,
+            });
+        }
         let d = if grad_inv <= 1.0e-12 {
             // Affine transformation: denominator is constant and horizon is at infinity
             if w_inv <= 0.0 {
@@ -184,12 +228,24 @@ pub fn validate_and_build_transform(
     let mut p_page = [(0.0, 0.0); 4];
     for (i, &(u, v)) in c_canon.iter().enumerate() {
         let w_inv = h_inv[2][0] * u + h_inv[2][1] * v + h_inv[2][2];
+        if !w_inv.is_finite() || w_inv.abs() <= 1.0e-12 {
+            return Err(AlignmentError::InvalidProjectiveDenominator {
+                domain: "canonical_domain".to_string(),
+                min_distance_px: 0.0,
+            });
+        }
         let x = (h_inv[0][0] * u + h_inv[0][1] * v + h_inv[0][2]) / w_inv;
         let y = (h_inv[1][0] * u + h_inv[1][1] * v + h_inv[1][2]) / w_inv;
+        if !x.is_finite() || !y.is_finite() {
+            return Err(AlignmentError::DegenerateGeometry {
+                reason: "Non-finite coordinates encountered in projected physical sheet corners"
+                    .to_string(),
+            });
+        }
         p_page[i] = (x, y);
     }
 
-    // Step 5: Physical Sheet Geometry Check (Convexity and Area Bounds)
+    // Step 5: Physical Sheet Geometry Check (Convexity, Orientation Preservation, and Area Bounds)
     let e_page = [
         (p_page[1].0 - p_page[0].0, p_page[1].1 - p_page[0].1),
         (p_page[2].0 - p_page[1].0, p_page[2].1 - p_page[1].1),
@@ -206,9 +262,18 @@ pub fn validate_and_build_transform(
 
     let all_pos = z_page[0] > 0.0 && z_page[1] > 0.0 && z_page[2] > 0.0 && z_page[3] > 0.0;
     let all_neg = z_page[0] < 0.0 && z_page[1] < 0.0 && z_page[2] < 0.0 && z_page[3] < 0.0;
-    if !(all_pos || all_neg) {
+    if all_neg {
         return Err(AlignmentError::DegenerateGeometry {
-            reason: "Projected physical sheet quadrilateral is not strictly convex".to_string(),
+            reason:
+                "Projected physical sheet quadrilateral has inverted vertex ordering (reflection/parity inversion)"
+                    .to_string(),
+        });
+    }
+    if !all_pos {
+        return Err(AlignmentError::DegenerateGeometry {
+            reason:
+                "Projected physical sheet quadrilateral is not strictly convex (self-intersecting or concave)"
+                    .to_string(),
         });
     }
 
@@ -237,6 +302,12 @@ pub fn validate_and_build_transform(
 
     for &(x, y) in &p_page {
         let w = h[2][0] * x + h[2][1] * y + h[2][2];
+        if !w.is_finite() {
+            return Err(AlignmentError::InvalidProjectiveDenominator {
+                domain: "physical_sheet".to_string(),
+                min_distance_px: 0.0,
+            });
+        }
         let d = if grad_h <= 1.0e-12 {
             if w <= 0.0 {
                 0.0
@@ -271,6 +342,12 @@ pub fn validate_and_build_transform(
     let mut min_scan_corner_dist = f64::INFINITY;
     for &(x, y) in &s_corners {
         let w = h[2][0] * x + h[2][1] * y + h[2][2];
+        if !w.is_finite() {
+            return Err(AlignmentError::InvalidProjectiveDenominator {
+                domain: "scan_frame".to_string(),
+                min_distance_px: 0.0,
+            });
+        }
         let d = if grad_h <= 1.0e-12 {
             if w <= 0.0 {
                 -1.0
@@ -301,10 +378,22 @@ pub fn validate_and_build_transform(
     // Step 9: Forward-Inverse Cycle Consistency Check (< 1e-3 px)
     for (src_pt, _, _) in &correspondences {
         let denom_fwd = h[2][0] * src_pt.0 + h[2][1] * src_pt.1 + h[2][2];
+        if !denom_fwd.is_finite() || denom_fwd.abs() <= 1.0e-12 {
+            return Err(AlignmentError::InvalidProjectiveDenominator {
+                domain: "cycle_consistency".to_string(),
+                min_distance_px: 0.0,
+            });
+        }
         let u_fwd = (h[0][0] * src_pt.0 + h[0][1] * src_pt.1 + h[0][2]) / denom_fwd;
         let v_fwd = (h[1][0] * src_pt.0 + h[1][1] * src_pt.1 + h[1][2]) / denom_fwd;
 
         let denom_rev = h_inv[2][0] * u_fwd + h_inv[2][1] * v_fwd + h_inv[2][2];
+        if !denom_rev.is_finite() || denom_rev.abs() <= 1.0e-12 {
+            return Err(AlignmentError::InvalidProjectiveDenominator {
+                domain: "cycle_consistency".to_string(),
+                min_distance_px: 0.0,
+            });
+        }
         let x_rev = (h_inv[0][0] * u_fwd + h_inv[0][1] * v_fwd + h_inv[0][2]) / denom_rev;
         let y_rev = (h_inv[1][0] * u_fwd + h_inv[1][1] * v_fwd + h_inv[1][2]) / denom_rev;
 
@@ -312,7 +401,7 @@ pub fn validate_and_build_transform(
         let err_y = y_rev - src_pt.1;
         let err_dist = (err_x * err_x + err_y * err_y).sqrt();
 
-        if err_dist >= MAX_CYCLE_CONSISTENCY_ERROR_PX {
+        if !err_dist.is_finite() || err_dist >= MAX_CYCLE_CONSISTENCY_ERROR_PX {
             return Err(AlignmentError::ValidationFailed {
                 reason: format!(
                     "Cycle consistency check failed: roundtrip error {:.4e} px exceeds threshold {:.4e} px",
