@@ -10,6 +10,7 @@ pub mod imaging;
 pub mod labels;
 pub mod layout;
 pub mod manifest;
+pub mod recognition;
 
 pub use cli::{Cli, Commands, PreprocessMethod};
 pub use error::{ImageError, OmniscanError, Result};
@@ -23,3 +24,13 @@ pub use imaging::{
     MAX_IMAGE_PIXEL_BYTES, PREPROCESSING_DIAGNOSTICS_SCHEMA_VERSION,
 };
 pub use layout::Template;
+pub use recognition::{
+    classify_bubble, classify_options, classify_question, classify_sheet,
+    estimate_section_background, measure_bubble, measure_sheet, measure_sheet_with_config,
+    resolve_bubble_geometry, resolve_sheet_geometry, resolve_sheet_geometry_with_config,
+    BackgroundStatus, BoundaryContainment, BubbleClassification, BubbleFeatures, BubbleMeasurement,
+    ClassificationReason, ClassificationState, ClassifierConfig, GeometryConfig, MeasurementStatus,
+    PixelRect, PixelSamplingZone, QuestionMeasurement, RecognitionError, ResolvedBubbleGeometry,
+    ResolvedQuestionGeometry, ResolvedSheetGeometry, SamplingConfig, ShapeSamplingGeometry,
+    SheetMeasurement, ZonePixelCounts, MAX_RASTER_DIMENSION,
+};
