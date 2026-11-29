@@ -1,6 +1,7 @@
 //! Typed top-level error definitions for OMNISCAN.
 
-use crate::imaging::alignment::FiducialError;
+use crate::imaging::alignment::{AlignmentError, FiducialError};
+use crate::imaging::rectification::RectificationError;
 use thiserror::Error;
 
 /// Detailed error causes for image abstraction and ingestion validation.
@@ -74,6 +75,18 @@ impl From<ImageError> for OmniscanError {
 impl From<FiducialError> for OmniscanError {
     fn from(err: FiducialError) -> Self {
         OmniscanError::Alignment(err.to_string())
+    }
+}
+
+impl From<AlignmentError> for OmniscanError {
+    fn from(err: AlignmentError) -> Self {
+        OmniscanError::Alignment(err.to_string())
+    }
+}
+
+impl From<RectificationError> for OmniscanError {
+    fn from(err: RectificationError) -> Self {
+        OmniscanError::ImageProcessing(err.to_string())
     }
 }
 

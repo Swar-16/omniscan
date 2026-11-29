@@ -10,6 +10,7 @@ pub mod diagnostics;
 pub mod opencv_adapter;
 pub mod pipeline;
 pub mod preprocessing;
+pub mod rectification;
 
 pub use alignment::{
     detect_fiducial_candidates, detect_fiducial_candidates_with_config, DetectorConfig,
@@ -31,4 +32,8 @@ pub use pipeline::{execute_preprocess, PreprocessConfig, PreprocessResult};
 pub use preprocessing::{
     adaptive_gaussian_threshold, adaptive_gaussian_threshold_default, otsu_threshold,
     otsu_threshold_with_level, to_grayscale, AdaptiveGaussianParams,
+};
+pub use rectification::{
+    rectify_binary_image, rectify_gray_image, rectify_image, BorderMode, InterpolationMode,
+    RectificationConfig, RectificationDiagnostics, RectificationError, RectifiedImage,
 };
