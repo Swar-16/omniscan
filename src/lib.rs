@@ -16,9 +16,14 @@ pub mod recognition;
 pub use candidate::{
     classify_digit_column, classify_digit_column_full, decode_candidate_id,
     decode_candidate_id_full, decode_candidate_id_with_config, decode_optional_candidate_id,
-    decode_required_candidate_id, CandidateDecodingError, CandidateIdDecodingResult,
-    ClassifiedDigitColumn, DecodedCandidateId, DigitColumnOutcome, CANDIDATE_ID_COLUMN_COUNT,
-    CANDIDATE_ID_DIGITS_PER_COLUMN,
+    decode_required_candidate_id, resolve_candidate_identity,
+    resolve_candidate_identity_with_mapping, resolve_optional_candidate_identity,
+    AmbiguousIdentityReason, CandidateDecodingError, CandidateIdDecodingResult,
+    CandidateIdentityResult, CandidateIdentityStatus, CandidateMapping, CandidateMappingEntry,
+    CandidateMappingError, CandidateRecord, ClassifiedDigitColumn, DecodedCandidateId,
+    DigitColumnOutcome, MappingError, MappingResult, UnresolvedIdentityReason,
+    CANDIDATE_ID_COLUMN_COUNT, CANDIDATE_ID_DIGITS_PER_COLUMN, CANDIDATE_ID_LENGTH,
+    MAX_ROLL_NUMBER_BYTES,
 };
 pub use cli::{Cli, Commands, PreprocessMethod};
 pub use error::{ImageError, OmniscanError, Result};

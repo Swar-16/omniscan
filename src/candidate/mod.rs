@@ -6,6 +6,7 @@
 
 pub mod decoding;
 pub mod error;
+pub mod mapping;
 
 pub use decoding::{
     classify_digit_column, classify_digit_column_full, decode_candidate_id,
@@ -14,4 +15,12 @@ pub use decoding::{
     DecodedCandidateId, DigitColumnOutcome, CANDIDATE_ID_COLUMN_COUNT,
     CANDIDATE_ID_DIGITS_PER_COLUMN,
 };
-pub use error::{CandidateDecodingError, Result};
+pub use error::{
+    CandidateDecodingError, CandidateMappingError, MappingError, MappingResult, Result,
+};
+pub use mapping::{
+    resolve_candidate_identity, resolve_candidate_identity_with_mapping,
+    resolve_optional_candidate_identity, AmbiguousIdentityReason, CandidateIdentityResult,
+    CandidateIdentityStatus, CandidateMapping, CandidateMappingEntry, CandidateRecord,
+    UnresolvedIdentityReason, CANDIDATE_ID_LENGTH, MAX_ROLL_NUMBER_BYTES,
+};
