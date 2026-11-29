@@ -30,8 +30,10 @@ pub use homography::{
 };
 pub use pipeline::{
     align_and_rectify, align_and_rectify_binary, align_and_rectify_with_binary,
-    AlignmentPipelineConfig, AlignmentPipelineError, AlignmentPipelineResult, BinarizationStrategy,
-    BinaryAlignmentPipelineResult, PipelineDiagnostics, PipelineStageTimings,
+    execute_process_command, AlignmentPipelineConfig, AlignmentPipelineError,
+    AlignmentPipelineResult, BinarizationStrategy, BinaryAlignmentPipelineResult,
+    PipelineDiagnostics, PipelineStageTimings, ProcessAlignmentDiagnostics, ProcessCommandConfig,
+    ALIGNMENT_DIAGNOSTICS_SCHEMA_VERSION,
 };
 pub use validation::{
     validate_and_build_transform, AlignmentQualityMetrics, AlignmentTransform,

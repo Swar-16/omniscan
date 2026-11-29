@@ -14,10 +14,11 @@ pub mod rectification;
 
 pub use alignment::{
     align_and_rectify, align_and_rectify_binary, align_and_rectify_with_binary,
-    detect_fiducial_candidates, detect_fiducial_candidates_with_config, AlignmentPipelineConfig,
-    AlignmentPipelineError, AlignmentPipelineResult, BinarizationStrategy,
+    detect_fiducial_candidates, detect_fiducial_candidates_with_config, execute_process_command,
+    AlignmentPipelineConfig, AlignmentPipelineError, AlignmentPipelineResult, BinarizationStrategy,
     BinaryAlignmentPipelineResult, DetectorConfig, FiducialCandidate, FiducialError,
-    PipelineDiagnostics, PipelineStageTimings, MAX_SURVIVING_CANDIDATES,
+    PipelineDiagnostics, PipelineStageTimings, ProcessAlignmentDiagnostics, ProcessCommandConfig,
+    ALIGNMENT_DIAGNOSTICS_SCHEMA_VERSION, MAX_SURVIVING_CANDIDATES,
 };
 
 pub use buffer::{
@@ -29,7 +30,7 @@ pub use diagnostics::{
 };
 pub use opencv_adapter::{
     decode_gray_image, decode_image, decode_image_with_order, is_supported_format,
-    save_binary_image, save_gray_image, ColorOrder,
+    save_binary_image, save_gray_image, save_image, ColorOrder,
 };
 pub use pipeline::{execute_preprocess, PreprocessConfig, PreprocessResult};
 pub use preprocessing::{
