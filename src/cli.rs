@@ -131,6 +131,14 @@ pub enum Commands {
         #[arg(long)]
         diagnostics_output: Option<PathBuf>,
 
+        /// Explicit output path for recognition results JSON (M4)
+        #[arg(long, visible_alias = "responses-output")]
+        results_output: Option<PathBuf>,
+
+        /// Explicit output path for annotated visual debug overlay image (M4)
+        #[arg(long)]
+        overlay_output: Option<PathBuf>,
+
         /// Binarization strategy for fiducial candidate detection
         #[arg(long, value_enum, default_value_t = BinarizationChoice::Otsu)]
         binarization: BinarizationChoice,
@@ -245,6 +253,8 @@ mod tests {
                 output: Some(PathBuf::from("out_dir")),
                 rectified_output: None,
                 diagnostics_output: None,
+                results_output: None,
+                overlay_output: None,
                 binarization: BinarizationChoice::Otsu,
                 interpolation: InterpolationChoice::Bilinear,
                 border_mode: BorderChoice::White,
@@ -266,6 +276,10 @@ mod tests {
             "custom_rect.png",
             "--diagnostics-output",
             "custom_diag.json",
+            "--results-output",
+            "custom_results.json",
+            "--overlay-output",
+            "custom_overlay.png",
             "--binarization",
             "adaptive",
             "--interpolation",
@@ -283,11 +297,44 @@ mod tests {
                 output: None,
                 rectified_output: Some(PathBuf::from("custom_rect.png")),
                 diagnostics_output: Some(PathBuf::from("custom_diag.json")),
+                results_output: Some(PathBuf::from("custom_results.json")),
+                overlay_output: Some(PathBuf::from("custom_overlay.png")),
                 binarization: BinarizationChoice::Adaptive,
                 interpolation: InterpolationChoice::Nearest,
                 border_mode: BorderChoice::Replicate,
                 answer_key: None,
                 overwrite: true,
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_process_command_responses_alias() {
+        let args = [
+            "omniscan",
+            "process",
+            "exam.png",
+            "--template",
+            "sheet.json",
+            "--responses-output",
+            "custom_responses.json",
+        ];
+        let cli = Cli::try_parse_from(args).expect("Failed to parse responses alias");
+        assert_eq!(
+            cli.command,
+            Commands::Process {
+                image: PathBuf::from("exam.png"),
+                template: PathBuf::from("sheet.json"),
+                output: None,
+                rectified_output: None,
+                diagnostics_output: None,
+                results_output: Some(PathBuf::from("custom_responses.json")),
+                overlay_output: None,
+                binarization: BinarizationChoice::Otsu,
+                interpolation: InterpolationChoice::Bilinear,
+                border_mode: BorderChoice::White,
+                answer_key: None,
+                overwrite: false,
             }
         );
     }

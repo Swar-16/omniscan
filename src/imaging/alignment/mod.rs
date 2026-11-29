@@ -33,7 +33,7 @@ pub use pipeline::{
     execute_process_command, AlignmentPipelineConfig, AlignmentPipelineError,
     AlignmentPipelineResult, BinarizationStrategy, BinaryAlignmentPipelineResult,
     PipelineDiagnostics, PipelineStageTimings, ProcessAlignmentDiagnostics, ProcessCommandConfig,
-    ALIGNMENT_DIAGNOSTICS_SCHEMA_VERSION,
+    ProcessCommandResult, ALIGNMENT_DIAGNOSTICS_SCHEMA_VERSION,
 };
 pub use validation::{
     validate_and_build_transform, AlignmentQualityMetrics, AlignmentTransform,

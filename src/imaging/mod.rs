@@ -8,6 +8,7 @@ pub mod alignment;
 pub mod buffer;
 pub mod diagnostics;
 pub mod opencv_adapter;
+pub mod overlay;
 pub mod pipeline;
 pub mod preprocessing;
 pub mod rectification;
@@ -18,7 +19,7 @@ pub use alignment::{
     AlignmentPipelineConfig, AlignmentPipelineError, AlignmentPipelineResult, BinarizationStrategy,
     BinaryAlignmentPipelineResult, DetectorConfig, FiducialCandidate, FiducialError,
     PipelineDiagnostics, PipelineStageTimings, ProcessAlignmentDiagnostics, ProcessCommandConfig,
-    ALIGNMENT_DIAGNOSTICS_SCHEMA_VERSION, MAX_SURVIVING_CANDIDATES,
+    ProcessCommandResult, ALIGNMENT_DIAGNOSTICS_SCHEMA_VERSION, MAX_SURVIVING_CANDIDATES,
 };
 
 pub use buffer::{
@@ -32,6 +33,7 @@ pub use opencv_adapter::{
     decode_gray_image, decode_image, decode_image_with_order, is_supported_format,
     save_binary_image, save_gray_image, save_image, ColorOrder,
 };
+pub use overlay::{render_debug_overlay, render_debug_overlay_with_config, OverlayConfig};
 pub use pipeline::{execute_preprocess, PreprocessConfig, PreprocessResult};
 pub use preprocessing::{
     adaptive_gaussian_threshold, adaptive_gaussian_threshold_default, otsu_threshold,

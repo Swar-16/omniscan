@@ -22,6 +22,7 @@
 //! 9. **Diagnostics & Telemetry:** Records per-stage latencies and registration quality indicators.
 
 use std::fs;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -46,6 +47,7 @@ use crate::imaging::buffer::{
     BinaryImage, GrayImage, ImageBuffer, PixelFormat, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXEL_BYTES,
 };
 use crate::imaging::opencv_adapter::{decode_image, is_supported_format, save_image};
+use crate::imaging::overlay::render_debug_overlay;
 use crate::imaging::preprocessing::{
     adaptive_gaussian_threshold, otsu_threshold, to_grayscale, AdaptiveGaussianParams,
 };
@@ -54,6 +56,9 @@ use crate::imaging::rectification::{
     RectificationDiagnostics, RectificationError, RectifiedImage,
 };
 use crate::layout::Template;
+use crate::recognition::{
+    analyze_sheet_responses, generate_recognition_report, SheetRecognitionReport,
+};
 
 /// Strongly-typed error conditions produced during alignment pipeline execution.
 #[derive(Debug, Error, PartialEq)]
@@ -763,6 +768,27 @@ pub struct ProcessAlignmentDiagnostics {
     pub total_latency_ms: f64,
 }
 
+/// Complete execution report returned by the CLI process workflow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcessCommandResult {
+    /// Telemetry and registration quality record from the alignment stage.
+    pub alignment: ProcessAlignmentDiagnostics,
+    /// Detailed question-level responses and diagnostics (None if 0 questions in template or recognition not triggered).
+    pub recognition: Option<SheetRecognitionReport>,
+    /// Path where the recognition results JSON was written (if generated).
+    pub results_path: Option<String>,
+    /// Path where the visual debug overlay image was written (if generated).
+    pub overlay_path: Option<String>,
+}
+
+impl Deref for ProcessCommandResult {
+    type Target = ProcessAlignmentDiagnostics;
+
+    fn deref(&self) -> &Self::Target {
+        &self.alignment
+    }
+}
+
 /// Configuration parameters for the CLI `process` command execution.
 #[derive(Debug, Clone)]
 pub struct ProcessCommandConfig {
@@ -771,6 +797,8 @@ pub struct ProcessCommandConfig {
     pub output_dir: Option<PathBuf>,
     pub rectified_output: Option<PathBuf>,
     pub diagnostics_output: Option<PathBuf>,
+    pub results_output: Option<PathBuf>,
+    pub overlay_output: Option<PathBuf>,
     pub binarization: BinarizationChoice,
     pub interpolation: InterpolationChoice,
     pub border_mode: BorderChoice,
@@ -778,21 +806,22 @@ pub struct ProcessCommandConfig {
     pub overwrite: bool,
 }
 
-/// Executes the end-to-end alignment workflow from CLI configuration.
+/// Executes the end-to-end alignment and recognition workflow from CLI configuration.
 ///
 /// 1. Validates input and output file paths.
 /// 2. Loads and validates the template.
 /// 3. Decodes the source scan image.
 /// 4. Builds alignment and rectification configurations.
 /// 5. Executes the complete alignment pipeline.
-/// 6. Encodes and writes the rectified image.
-/// 7. Serializes the structured JSON diagnostics record.
+/// 6. Encodes and writes the rectified image (if requested).
+/// 7. Serializes the structured JSON diagnostics record (if requested).
+/// 8. Executes M4 recognition and renders debug overlay if requested.
 ///
 /// # Errors
 /// Returns an [`OmniscanError`] if any validation, decode, alignment, or I/O step fails.
 pub fn execute_process_command(
     config: &ProcessCommandConfig,
-) -> Result<ProcessAlignmentDiagnostics, OmniscanError> {
+) -> Result<ProcessCommandResult, OmniscanError> {
     // 1. Validate input image path
     if !config.image_path.exists() {
         return Err(ImageError::FileNotFound {
@@ -834,6 +863,8 @@ pub fn execute_process_command(
     if config.output_dir.is_none()
         && config.rectified_output.is_none()
         && config.diagnostics_output.is_none()
+        && config.results_output.is_none()
+        && config.overlay_output.is_none()
     {
         return Err(OmniscanError::Config(
             "Missing output location: please provide --output <DIR> or --rectified-output <FILE> / --diagnostics-output <FILE>".to_string(),
@@ -853,81 +884,122 @@ pub fn execute_process_command(
         })?;
     }
 
-    let rectified_path = match (&config.rectified_output, &config.output_dir) {
-        (Some(r), _) => r.clone(),
-        (None, Some(out_dir)) => out_dir.join("rectified.png"),
-        (None, None) => match &config.diagnostics_output {
-            Some(d) => d
-                .parent()
+    let rectified_path: Option<PathBuf> = match (&config.rectified_output, &config.output_dir) {
+        (Some(r), _) => Some(r.clone()),
+        (None, Some(out_dir)) => Some(out_dir.join("rectified.png")),
+        (None, None) => config.diagnostics_output.as_ref().map(|d| {
+            d.parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .map(|p| p.join("rectified.png"))
-                .unwrap_or_else(|| PathBuf::from("rectified.png")),
-            None => {
-                return Err(OmniscanError::Config(
-                    "Missing output location: please provide --output <DIR> or --rectified-output <FILE>".to_string(),
-                ));
-            }
-        },
+                .unwrap_or_else(|| PathBuf::from("rectified.png"))
+        }),
     };
 
-    let diagnostics_path = match (&config.diagnostics_output, &config.output_dir) {
-        (Some(d), _) => d.clone(),
-        (None, Some(out_dir)) => out_dir.join("diagnostics.json"),
-        (None, None) => match &config.rectified_output {
-            Some(r) => r
-                .parent()
+    let diagnostics_path: Option<PathBuf> = match (&config.diagnostics_output, &config.output_dir) {
+        (Some(d), _) => Some(d.clone()),
+        (None, Some(out_dir)) => Some(out_dir.join("diagnostics.json")),
+        (None, None) => config.rectified_output.as_ref().map(|r| {
+            r.parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .map(|p| p.join("diagnostics.json"))
-                .unwrap_or_else(|| PathBuf::from("diagnostics.json")),
-            None => {
-                return Err(OmniscanError::Config(
-                    "Missing output location: please provide --output <DIR> or --diagnostics-output <FILE>".to_string(),
-                ));
-            }
-        },
+                .unwrap_or_else(|| PathBuf::from("diagnostics.json"))
+        }),
     };
 
-    // Validate rectified image output format
-    if !is_supported_format(&rectified_path) {
-        let ext = rectified_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("<none>")
-            .to_string();
-        return Err(ImageError::UnsupportedFormat {
-            path: rectified_path.display().to_string(),
-            format: ext,
+    let results_path: Option<PathBuf> = match (&config.results_output, &config.output_dir) {
+        (Some(r), _) => Some(r.clone()),
+        (None, Some(out_dir)) if template.total_questions() > 0 => {
+            Some(out_dir.join("results.json"))
         }
-        .into());
+        _ => None,
+    };
+
+    let overlay_path: Option<PathBuf> = match (&config.overlay_output, &config.output_dir) {
+        (Some(o), _) => Some(o.clone()),
+        (None, Some(out_dir)) if template.total_questions() > 0 => {
+            Some(out_dir.join("overlay.png"))
+        }
+        _ => None,
+    };
+
+    // Validate rectified image output format if specified
+    if let Some(ref rp) = rectified_path {
+        if !is_supported_format(rp) {
+            let ext = rp
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("<none>")
+                .to_string();
+            return Err(ImageError::UnsupportedFormat {
+                path: rp.display().to_string(),
+                format: ext,
+            }
+            .into());
+        }
     }
 
-    // Validate diagnostics output format (.json)
-    let diag_ext = diagnostics_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    if diag_ext != Some("json".to_string()) {
-        return Err(OmniscanError::Config(format!(
-            "Diagnostics output file '{}' must have a .json extension",
-            diagnostics_path.display()
-        )));
+    // Validate diagnostics output format (.json) if specified
+    if let Some(ref dp) = diagnostics_path {
+        let diag_ext = dp
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        if diag_ext != Some("json".to_string()) {
+            return Err(OmniscanError::Config(format!(
+                "Diagnostics output file '{}' must have a .json extension",
+                dp.display()
+            )));
+        }
+    }
+
+    // Validate results output format (.json) if specified
+    if let Some(ref resp) = results_path {
+        let res_ext = resp
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        if res_ext != Some("json".to_string()) {
+            return Err(OmniscanError::Config(format!(
+                "Results output file '{}' must have a .json extension",
+                resp.display()
+            )));
+        }
+    }
+
+    // Validate overlay output format if specified
+    if let Some(ref ovp) = overlay_path {
+        if !is_supported_format(ovp) {
+            let ext = ovp
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("<none>")
+                .to_string();
+            return Err(ImageError::UnsupportedFormat {
+                path: ovp.display().to_string(),
+                format: ext,
+            }
+            .into());
+        }
     }
 
     // Ensure output parent directories exist
-    if let Some(parent) = rectified_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| ImageError::IoError {
-                path: parent.display().to_string(),
-                message: format!("Failed to create parent directory for rectified output: {e}"),
-            })?;
-        }
-    }
-    if let Some(parent) = diagnostics_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| ImageError::IoError {
-                path: parent.display().to_string(),
-                message: format!("Failed to create parent directory for diagnostics output: {e}"),
-            })?;
+    let all_paths: [&Option<PathBuf>; 4] = [
+        &rectified_path,
+        &diagnostics_path,
+        &results_path,
+        &overlay_path,
+    ];
+    for p in all_paths.into_iter().flatten() {
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| ImageError::IoError {
+                    path: parent.display().to_string(),
+                    message: format!(
+                        "Failed to create parent directory for '{}': {e}",
+                        p.display()
+                    ),
+                })?;
+            }
         }
     }
 
@@ -955,32 +1027,48 @@ pub fn execute_process_command(
         false
     };
 
-    if paths_conflict(&config.image_path, &rectified_path) {
-        return Err(OmniscanError::Config(format!(
-            "Refusing to overwrite input image '{}' with rectified output",
-            config.image_path.display()
-        )));
+    if let Some(ref rp) = rectified_path {
+        if paths_conflict(&config.image_path, rp) {
+            return Err(OmniscanError::Config(format!(
+                "Refusing to overwrite input image '{}' with rectified output",
+                config.image_path.display()
+            )));
+        }
     }
-    if paths_conflict(&config.image_path, &diagnostics_path) {
-        return Err(OmniscanError::Config(format!(
-            "Refusing to overwrite input image '{}' with diagnostics output",
-            config.image_path.display()
-        )));
+    if let Some(ref dp) = diagnostics_path {
+        if paths_conflict(&config.image_path, dp) {
+            return Err(OmniscanError::Config(format!(
+                "Refusing to overwrite input image '{}' with diagnostics output",
+                config.image_path.display()
+            )));
+        }
+    }
+    if let Some(ref resp) = results_path {
+        if paths_conflict(&config.image_path, resp) {
+            return Err(OmniscanError::Config(format!(
+                "Refusing to overwrite input image '{}' with results output",
+                config.image_path.display()
+            )));
+        }
+    }
+    if let Some(ref ovp) = overlay_path {
+        if paths_conflict(&config.image_path, ovp) {
+            return Err(OmniscanError::Config(format!(
+                "Refusing to overwrite input image '{}' with overlay output",
+                config.image_path.display()
+            )));
+        }
     }
 
     // 5. Overwrite protection
     if !config.overwrite {
-        if rectified_path.exists() {
-            return Err(OmniscanError::Config(format!(
-                "Output file '{}' already exists. Use --overwrite to overwrite.",
-                rectified_path.display()
-            )));
-        }
-        if diagnostics_path.exists() {
-            return Err(OmniscanError::Config(format!(
-                "Output file '{}' already exists. Use --overwrite to overwrite.",
-                diagnostics_path.display()
-            )));
+        for p in all_paths.into_iter().flatten() {
+            if p.exists() {
+                return Err(OmniscanError::Config(format!(
+                    "Output file '{}' already exists. Use --overwrite to overwrite.",
+                    p.display()
+                )));
+            }
         }
     }
 
@@ -1016,17 +1104,19 @@ pub fn execute_process_command(
     let result = align_and_rectify(&source_image, &template, &pipeline_config)
         .map_err(OmniscanError::from)?;
 
-    // 9. Encode and write rectified image
-    save_image(&rectified_path, result.rectified_image.image())?;
+    // 9. Encode and write rectified image if path resolved
+    if let Some(ref rp) = rectified_path {
+        save_image(rp, result.rectified_image.image())?;
+    }
 
-    // 10. Assemble and write diagnostics report
+    // 10. Assemble and write diagnostics report if path resolved
     let total_us = result.diagnostics.total_latency_us;
     let diagnostics_report = ProcessAlignmentDiagnostics {
         schema_version: ALIGNMENT_DIAGNOSTICS_SCHEMA_VERSION.to_string(),
         input_image_path: config.image_path.display().to_string(),
         template_id: template.template_id.clone(),
         template_path: config.template_path.display().to_string(),
-        rectified_image_path: Some(rectified_path.display().to_string()),
+        rectified_image_path: rectified_path.as_ref().map(|p| p.display().to_string()),
         outcome: "success".to_string(),
         source_dimensions: result.diagnostics.rectification.source_size,
         destination_dimensions: result.diagnostics.destination_dimensions,
@@ -1055,18 +1145,90 @@ pub fn execute_process_command(
         total_latency_ms: (total_us as f64) / 1000.0,
     };
 
-    let json_bytes = serde_json::to_string_pretty(&diagnostics_report)
-        .map_err(|e| OmniscanError::Config(format!("Failed to serialize diagnostics JSON: {e}")))?;
+    if let Some(ref dp) = diagnostics_path {
+        let json_bytes = serde_json::to_string_pretty(&diagnostics_report).map_err(|e| {
+            OmniscanError::Config(format!("Failed to serialize diagnostics JSON: {e}"))
+        })?;
 
-    if let Err(e) = fs::write(&diagnostics_path, json_bytes) {
-        // Clean up partial rectified image output on diagnostics write failure
-        let _ = fs::remove_file(&rectified_path);
-        return Err(ImageError::IoError {
-            path: diagnostics_path.display().to_string(),
-            message: format!("Failed to write diagnostics JSON: {e}"),
+        if let Err(e) = fs::write(dp, json_bytes) {
+            if let Some(ref rp) = rectified_path {
+                let _ = fs::remove_file(rp);
+            }
+            return Err(ImageError::IoError {
+                path: dp.display().to_string(),
+                message: format!("Failed to write diagnostics JSON: {e}"),
+            }
+            .into());
         }
-        .into());
     }
 
-    Ok(diagnostics_report)
+    // 11. Execute M4 recognition pipeline if template contains questions and results/overlay are requested
+    let (recognition_report, results_str, overlay_str) = if template.total_questions() > 0
+        && (results_path.is_some() || overlay_path.is_some())
+    {
+        let canonical_image = result.rectified_image.image();
+        let gray_canonical = match canonical_image.format() {
+            PixelFormat::Gray8 => GrayImage::new(
+                canonical_image.width(),
+                canonical_image.height(),
+                canonical_image.as_slice().to_vec(),
+            )
+            .map_err(|e| OmniscanError::from(ImageError::PreprocessingFailed(e.to_string())))?,
+            PixelFormat::Rgb8 | PixelFormat::Bgr8 => to_grayscale(canonical_image)?,
+        };
+
+        let binary_canonical = otsu_threshold(&gray_canonical)?;
+
+        let recog_result = analyze_sheet_responses(&gray_canonical, &binary_canonical, &template)
+            .map_err(OmniscanError::from)?;
+
+        let mut timings = recog_result.stage_timings;
+        let ov_written = if let Some(ref ovp) = overlay_path {
+            let ov_start = Instant::now();
+            let overlay_buf = render_debug_overlay(
+                canonical_image,
+                &recog_result.geometry,
+                &recog_result.responses,
+            )?;
+            let ov_us = ov_start.elapsed().as_micros() as u64;
+            timings.overlay_rendering_us = ov_us;
+            timings.total_recognition_us += ov_us;
+
+            save_image(ovp, &overlay_buf)?;
+            Some(ovp.display().to_string())
+        } else {
+            None
+        };
+
+        let report = generate_recognition_report(
+            &template.template_id,
+            &config.image_path.display().to_string(),
+            &recog_result.responses,
+            timings,
+        );
+
+        let res_written = if let Some(ref resp) = results_path {
+            let json = report.to_json_pretty().map_err(|e| {
+                OmniscanError::Config(format!("Failed to serialize recognition JSON: {e}"))
+            })?;
+            fs::write(resp, json).map_err(|e| ImageError::IoError {
+                path: resp.display().to_string(),
+                message: format!("Failed to write recognition results JSON: {e}"),
+            })?;
+            Some(resp.display().to_string())
+        } else {
+            None
+        };
+
+        (Some(report), res_written, ov_written)
+    } else {
+        (None, None, None)
+    };
+
+    Ok(ProcessCommandResult {
+        alignment: diagnostics_report,
+        recognition: recognition_report,
+        results_path: results_str,
+        overlay_path: overlay_str,
+    })
 }
