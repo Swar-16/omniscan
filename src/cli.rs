@@ -17,6 +17,41 @@ pub enum PreprocessMethod {
     Both,
 }
 
+/// Binarization method option for CLI alignment processing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BinarizationChoice {
+    /// Automatic bimodal global thresholding (Otsu)
+    #[default]
+    Otsu,
+    /// Spatially adaptive Gaussian neighborhood thresholding
+    Adaptive,
+}
+
+/// Interpolation mode option for perspective rectification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InterpolationChoice {
+    /// Nearest-neighbor interpolation
+    Nearest,
+    /// Bilinear interpolation
+    #[default]
+    Bilinear,
+    /// Bicubic spline interpolation
+    Bicubic,
+}
+
+/// Border fill mode option for perspective rectification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BorderChoice {
+    /// Fill out-of-bounds pixels with clean white paper intensity (255)
+    #[default]
+    White,
+    /// Replicate the nearest boundary pixel value
+    Replicate,
+}
+
 /// OMNISCAN: A local-first, configurable Optical Mark Recognition (OMR) platform.
 #[derive(Debug, Parser)]
 #[command(
@@ -75,7 +110,7 @@ pub enum Commands {
         template: PathBuf,
     },
 
-    /// Process a single answer sheet image
+    /// Process a single answer sheet image through sheet alignment and canonical rectification
     Process {
         /// Path to the input image file
         image: PathBuf,
@@ -84,13 +119,37 @@ pub enum Commands {
         #[arg(short, long)]
         template: PathBuf,
 
-        /// Path to the answer key JSON
-        #[arg(short, long)]
-        answer_key: Option<PathBuf>,
-
         /// Directory for diagnostic image and JSON output
         #[arg(short, long)]
         output: Option<PathBuf>,
+
+        /// Explicit output path for the rectified canonical image (overrides default in output directory)
+        #[arg(long)]
+        rectified_output: Option<PathBuf>,
+
+        /// Explicit output path for alignment diagnostics JSON (overrides default in output directory)
+        #[arg(long)]
+        diagnostics_output: Option<PathBuf>,
+
+        /// Binarization strategy for fiducial candidate detection
+        #[arg(long, value_enum, default_value_t = BinarizationChoice::Otsu)]
+        binarization: BinarizationChoice,
+
+        /// Interpolation mode for perspective rectification
+        #[arg(long, value_enum, default_value_t = InterpolationChoice::Bilinear)]
+        interpolation: InterpolationChoice,
+
+        /// Border handling mode for perspective rectification
+        #[arg(long, value_enum, default_value_t = BorderChoice::White)]
+        border_mode: BorderChoice,
+
+        /// Path to the answer key JSON (reserved for downstream evaluation in M6)
+        #[arg(short, long)]
+        answer_key: Option<PathBuf>,
+
+        /// Overwrite existing output files if they already exist
+        #[arg(long, default_value_t = false)]
+        overwrite: bool,
     },
 
     /// Batch process answer sheet images in a directory
@@ -183,8 +242,52 @@ mod tests {
             Commands::Process {
                 image: PathBuf::from("exam.png"),
                 template: PathBuf::from("sheet.json"),
-                answer_key: Some(PathBuf::from("key.json")),
                 output: Some(PathBuf::from("out_dir")),
+                rectified_output: None,
+                diagnostics_output: None,
+                binarization: BinarizationChoice::Otsu,
+                interpolation: InterpolationChoice::Bilinear,
+                border_mode: BorderChoice::White,
+                answer_key: Some(PathBuf::from("key.json")),
+                overwrite: false,
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_process_command_custom_flags() {
+        let args = [
+            "omniscan",
+            "process",
+            "exam.png",
+            "--template",
+            "sheet.json",
+            "--rectified-output",
+            "custom_rect.png",
+            "--diagnostics-output",
+            "custom_diag.json",
+            "--binarization",
+            "adaptive",
+            "--interpolation",
+            "nearest",
+            "--border-mode",
+            "replicate",
+            "--overwrite",
+        ];
+        let cli = Cli::try_parse_from(args).expect("Failed to parse custom process command");
+        assert_eq!(
+            cli.command,
+            Commands::Process {
+                image: PathBuf::from("exam.png"),
+                template: PathBuf::from("sheet.json"),
+                output: None,
+                rectified_output: Some(PathBuf::from("custom_rect.png")),
+                diagnostics_output: Some(PathBuf::from("custom_diag.json")),
+                binarization: BinarizationChoice::Adaptive,
+                interpolation: InterpolationChoice::Nearest,
+                border_mode: BorderChoice::Replicate,
+                answer_key: None,
+                overwrite: true,
             }
         );
     }

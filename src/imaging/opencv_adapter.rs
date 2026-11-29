@@ -371,6 +371,78 @@ pub fn save_binary_image(path: &Path, binary: &BinaryImage) -> Result<(), ImageE
     save_raw_gray_png(path, binary.width(), binary.height(), binary.as_slice())
 }
 
+/// Saves an [`ImageBuffer`] as an image file (PNG, JPG, TIFF) at the specified path.
+///
+/// Encapsulates native OpenCV `imwrite`. Converts RGB to BGR for 3-channel images to ensure
+/// correct color encoding. Validates that the file extension is supported.
+pub fn save_image(path: &Path, image: &ImageBuffer) -> Result<(), ImageError> {
+    if !is_supported_format(path) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("none")
+            .to_string();
+        return Err(ImageError::UnsupportedFormat {
+            path: path.display().to_string(),
+            format: ext,
+        });
+    }
+
+    let path_str = path.to_str().ok_or_else(|| ImageError::IoError {
+        path: path.display().to_string(),
+        message: "Path contains invalid UTF-8 characters".to_string(),
+    })?;
+
+    let width = image.width();
+    let height = image.height();
+
+    let (cv_type, is_rgb) = match image.format() {
+        PixelFormat::Gray8 => (opencv::core::CV_8UC1, false),
+        PixelFormat::Bgr8 => (opencv::core::CV_8UC3, false),
+        PixelFormat::Rgb8 => (opencv::core::CV_8UC3, true),
+    };
+
+    let mut mat = opencv::core::Mat::new_rows_cols_with_default(
+        height as i32,
+        width as i32,
+        cv_type,
+        opencv::core::Scalar::all(0.0),
+    )
+    .map_err(|e| ImageError::PreprocessingFailed(format!("Failed to allocate Mat: {e}")))?;
+
+    let dst_bytes = mat
+        .data_bytes_mut()
+        .map_err(|e| ImageError::PreprocessingFailed(format!("Failed to access Mat data: {e}")))?;
+
+    if is_rgb {
+        let src = image.as_slice();
+        for i in 0..(width as usize * height as usize) {
+            let idx = i * 3;
+            dst_bytes[idx] = src[idx + 2];
+            dst_bytes[idx + 1] = src[idx + 1];
+            dst_bytes[idx + 2] = src[idx];
+        }
+    } else {
+        dst_bytes.copy_from_slice(image.as_slice());
+    }
+
+    let written = opencv::imgcodecs::imwrite(path_str, &mat, &Vector::new()).map_err(|e| {
+        ImageError::IoError {
+            path: path.display().to_string(),
+            message: format!("OpenCV imwrite failed: {e}"),
+        }
+    })?;
+
+    if !written {
+        return Err(ImageError::IoError {
+            path: path.display().to_string(),
+            message: "OpenCV imwrite returned false (failed to write image to disk)".to_string(),
+        });
+    }
+
+    Ok(())
+}
+
 fn save_raw_gray_png(path: &Path, width: u32, height: u32, data: &[u8]) -> Result<(), ImageError> {
     let path_str = path.to_str().ok_or_else(|| ImageError::IoError {
         path: path.display().to_string(),

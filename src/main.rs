@@ -4,8 +4,8 @@ use clap::Parser;
 use omniscan::cli::{Cli, Commands};
 use omniscan::error::{ImageError, OmniscanError, Result};
 use omniscan::imaging::{
-    decode_image, execute_preprocess, is_supported_format, PreprocessConfig, MAX_IMAGE_DIMENSION,
-    MAX_IMAGE_PIXEL_BYTES,
+    decode_image, execute_preprocess, execute_process_command, is_supported_format,
+    PreprocessConfig, ProcessCommandConfig, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXEL_BYTES,
 };
 use omniscan::layout::Template;
 use std::fs;
@@ -48,21 +48,28 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Process {
             image,
             template,
-            answer_key,
             output,
+            rectified_output,
+            diagnostics_output,
+            binarization,
+            interpolation,
+            border_mode,
+            answer_key,
+            overwrite,
         } => {
-            eprintln!(
-                "[omniscan] Processing image '{}' with template '{}'",
-                image.display(),
-                template.display()
-            );
-            if let Some(key) = answer_key {
-                eprintln!("[omniscan] Answer key: '{}'", key.display());
-            }
-            if let Some(out) = output {
-                eprintln!("[omniscan] Output directory: '{}'", out.display());
-            }
-            println!("Process stub: End-to-end processing pipeline scheduled for M7");
+            let config = ProcessCommandConfig {
+                image_path: image,
+                template_path: template,
+                output_dir: output,
+                rectified_output,
+                diagnostics_output,
+                binarization,
+                interpolation,
+                border_mode,
+                answer_key,
+                overwrite,
+            };
+            process_command(&config)?;
             Ok(())
         }
         Commands::Batch {
@@ -219,6 +226,47 @@ fn preprocess_command(config: &PreprocessConfig) -> Result<()> {
             );
         }
     }
+
+    Ok(())
+}
+
+fn process_command(config: &ProcessCommandConfig) -> Result<()> {
+    if let Some(ref key) = config.answer_key {
+        eprintln!(
+            "[omniscan] Answer key provided: '{}' (response evaluation reserved for M6)",
+            key.display()
+        );
+    }
+
+    let diag = execute_process_command(config)?;
+
+    println!("[omniscan] Sheet alignment completed successfully:");
+    println!(
+        "  Input Scan:         {} ({}x{})",
+        config.image_path.display(),
+        diag.source_dimensions.0,
+        diag.source_dimensions.1
+    );
+    println!(
+        "  Template:           {} ({}x{})",
+        diag.template_id, diag.destination_dimensions.0, diag.destination_dimensions.1
+    );
+    println!(
+        "  Fiducials Detected: {} candidates, {} groups evaluated (score: {:.3})",
+        diag.candidate_count, diag.evaluated_group_count, diag.selected_group_score
+    );
+    println!("  Orientation:        {}", diag.orientation_resolution);
+    println!(
+        "  DLT Conditioning:   kappa(A) = {:.2e}, RMSE = {:.2} px",
+        diag.condition_number, diag.fiducial_residual_rmse
+    );
+    if let Some(ref rect_path) = diag.rectified_image_path {
+        println!(
+            "  Rectified Image:    {} ({}x{})",
+            rect_path, diag.destination_dimensions.0, diag.destination_dimensions.1
+        );
+    }
+    println!("  Total Latency:      {:.2} ms", diag.total_latency_ms);
 
     Ok(())
 }

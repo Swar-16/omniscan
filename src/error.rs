@@ -1,5 +1,7 @@
 //! Typed top-level error definitions for OMNISCAN.
 
+use crate::imaging::alignment::{AlignmentError, AlignmentPipelineError, FiducialError};
+use crate::imaging::rectification::RectificationError;
 use thiserror::Error;
 
 /// Detailed error causes for image abstraction and ingestion validation.
@@ -67,6 +69,36 @@ pub enum ImageError {
 impl From<ImageError> for OmniscanError {
     fn from(err: ImageError) -> Self {
         OmniscanError::ImageProcessing(err.to_string())
+    }
+}
+
+impl From<FiducialError> for OmniscanError {
+    fn from(err: FiducialError) -> Self {
+        OmniscanError::Alignment(err.to_string())
+    }
+}
+
+impl From<AlignmentError> for OmniscanError {
+    fn from(err: AlignmentError) -> Self {
+        OmniscanError::Alignment(err.to_string())
+    }
+}
+
+impl From<RectificationError> for OmniscanError {
+    fn from(err: RectificationError) -> Self {
+        OmniscanError::ImageProcessing(err.to_string())
+    }
+}
+
+impl From<AlignmentPipelineError> for OmniscanError {
+    fn from(err: AlignmentPipelineError) -> Self {
+        match err {
+            AlignmentPipelineError::Image(e) => OmniscanError::from(e),
+            AlignmentPipelineError::Fiducial(e) => OmniscanError::from(e),
+            AlignmentPipelineError::Alignment(e) => OmniscanError::from(e),
+            AlignmentPipelineError::Rectification(e) => OmniscanError::from(e),
+            AlignmentPipelineError::InvalidConfig(msg) => OmniscanError::Config(msg),
+        }
     }
 }
 
