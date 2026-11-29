@@ -41,17 +41,38 @@ jobs:
           
           tar -xf $out -C "C:\"
           Remove-Item $out -Force
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: "22"
+          directory: ${{ runner.temp }}/llvm
       - name: Configure OpenCV Environment
         shell: powershell
         run: |
           "OPENCV_INCLUDE_PATHS=C:\opencv\build\include" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "OPENCV_LINK_PATHS=C:\opencv\build\x64\vc16\lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "OPENCV_LINK_LIBS=opencv_world4100" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $llvmBin = if ($env:LLVM_PATH) { "$env:LLVM_PATH\bin" } else { "${{ runner.temp }}\llvm\bin" }
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "C:\opencv\build\x64\vc16\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Verify Clang Toolchain
+        shell: powershell
+        run: |
+          clang --version
+          Write-Host "LIBCLANG_PATH is $env:LIBCLANG_PATH"
+          if (!(Test-Path "$env:LIBCLANG_PATH\libclang.dll")) {
+              Write-Error "libclang.dll not found in $env:LIBCLANG_PATH!"
+              exit 1
+          }
+          Write-Host "libclang.dll successfully verified at $env:LIBCLANG_PATH\libclang.dll"
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Run tests
         run: cargo test --all-targets
+      - name: Build release
+        run: cargo build --release
+      - name: Run release tests
+        run: cargo test --release
