@@ -13,8 +13,11 @@ pub mod preprocessing;
 pub mod rectification;
 
 pub use alignment::{
-    detect_fiducial_candidates, detect_fiducial_candidates_with_config, DetectorConfig,
-    FiducialCandidate, FiducialError, MAX_SURVIVING_CANDIDATES,
+    align_and_rectify, align_and_rectify_binary, align_and_rectify_with_binary,
+    detect_fiducial_candidates, detect_fiducial_candidates_with_config, AlignmentPipelineConfig,
+    AlignmentPipelineError, AlignmentPipelineResult, BinarizationStrategy,
+    BinaryAlignmentPipelineResult, DetectorConfig, FiducialCandidate, FiducialError,
+    PipelineDiagnostics, PipelineStageTimings, MAX_SURVIVING_CANDIDATES,
 };
 
 pub use buffer::{

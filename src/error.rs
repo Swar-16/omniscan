@@ -1,6 +1,6 @@
 //! Typed top-level error definitions for OMNISCAN.
 
-use crate::imaging::alignment::{AlignmentError, FiducialError};
+use crate::imaging::alignment::{AlignmentError, AlignmentPipelineError, FiducialError};
 use crate::imaging::rectification::RectificationError;
 use thiserror::Error;
 
@@ -87,6 +87,18 @@ impl From<AlignmentError> for OmniscanError {
 impl From<RectificationError> for OmniscanError {
     fn from(err: RectificationError) -> Self {
         OmniscanError::ImageProcessing(err.to_string())
+    }
+}
+
+impl From<AlignmentPipelineError> for OmniscanError {
+    fn from(err: AlignmentPipelineError) -> Self {
+        match err {
+            AlignmentPipelineError::Image(e) => OmniscanError::from(e),
+            AlignmentPipelineError::Fiducial(e) => OmniscanError::from(e),
+            AlignmentPipelineError::Alignment(e) => OmniscanError::from(e),
+            AlignmentPipelineError::Rectification(e) => OmniscanError::from(e),
+            AlignmentPipelineError::InvalidConfig(msg) => OmniscanError::Config(msg),
+        }
     }
 }
 

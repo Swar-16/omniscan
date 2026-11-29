@@ -8,6 +8,7 @@ pub mod detector;
 pub mod error;
 pub mod grouping;
 pub mod homography;
+pub mod pipeline;
 pub mod validation;
 
 pub use correspondence::{
@@ -26,6 +27,11 @@ pub use grouping::{
 };
 pub use homography::{
     estimate_homography, HomographyResult, EPSILON_H_INVERTIBILITY, MAX_DLT_CONDITION_NUMBER,
+};
+pub use pipeline::{
+    align_and_rectify, align_and_rectify_binary, align_and_rectify_with_binary,
+    AlignmentPipelineConfig, AlignmentPipelineError, AlignmentPipelineResult, BinarizationStrategy,
+    BinaryAlignmentPipelineResult, PipelineDiagnostics, PipelineStageTimings,
 };
 pub use validation::{
     validate_and_build_transform, AlignmentQualityMetrics, AlignmentTransform,
