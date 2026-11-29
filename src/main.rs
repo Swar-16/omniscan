@@ -51,6 +51,8 @@ fn run(cli: Cli) -> Result<()> {
             output,
             rectified_output,
             diagnostics_output,
+            results_output,
+            overlay_output,
             binarization,
             interpolation,
             border_mode,
@@ -63,6 +65,8 @@ fn run(cli: Cli) -> Result<()> {
                 output_dir: output,
                 rectified_output,
                 diagnostics_output,
+                results_output,
+                overlay_output,
                 binarization,
                 interpolation,
                 border_mode,
@@ -238,7 +242,8 @@ fn process_command(config: &ProcessCommandConfig) -> Result<()> {
         );
     }
 
-    let diag = execute_process_command(config)?;
+    let result = execute_process_command(config)?;
+    let diag = &result.alignment;
 
     println!("[omniscan] Sheet alignment completed successfully:");
     println!(
@@ -267,6 +272,38 @@ fn process_command(config: &ProcessCommandConfig) -> Result<()> {
         );
     }
     println!("  Total Latency:      {:.2} ms", diag.total_latency_ms);
+
+    if let Some(ref report) = result.recognition {
+        println!();
+        println!("[omniscan] Sheet recognition completed:");
+        println!("  Outcome:            {}", report.outcome.as_str());
+        println!(
+            "  Questions:          {} (Selected: {}, Blank: {}, Multiple: {}, Ambiguous: {})",
+            report.summary.total_questions,
+            report.summary.selected_count,
+            report.summary.blank_count,
+            report.summary.multiple_count,
+            report.summary.ambiguous_count
+        );
+        println!(
+            "  Review Required:    {} question(s)",
+            report.summary.review_required_count
+        );
+        println!(
+            "  Mean Confidence:    {:.1}%",
+            report.summary.mean_confidence * 100.0
+        );
+        println!(
+            "  Recognition Time:   {:.2} ms",
+            report.stage_timings.total_ms()
+        );
+        if let Some(ref res_path) = result.results_path {
+            println!("  Results JSON:       {}", res_path);
+        }
+        if let Some(ref ov_path) = result.overlay_path {
+            println!("  Overlay Image:      {}", ov_path);
+        }
+    }
 
     Ok(())
 }

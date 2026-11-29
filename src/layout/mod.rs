@@ -350,6 +350,11 @@ impl Template {
         Ok(())
     }
 
+    /// Returns the total number of questions defined across all sections.
+    pub fn total_questions(&self) -> usize {
+        self.sections.iter().map(|s| s.questions.len()).sum()
+    }
+
     /// Computes summary statistics for inspection.
     pub fn summary(&self) -> TemplateSummary {
         let total_questions: usize = self.sections.iter().map(|s| s.questions.len()).sum();

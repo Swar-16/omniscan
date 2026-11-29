@@ -2,6 +2,7 @@
 
 use crate::imaging::alignment::{AlignmentError, AlignmentPipelineError, FiducialError};
 use crate::imaging::rectification::RectificationError;
+use crate::recognition::RecognitionError;
 use thiserror::Error;
 
 /// Detailed error causes for image abstraction and ingestion validation.
@@ -99,6 +100,12 @@ impl From<AlignmentPipelineError> for OmniscanError {
             AlignmentPipelineError::Rectification(e) => OmniscanError::from(e),
             AlignmentPipelineError::InvalidConfig(msg) => OmniscanError::Config(msg),
         }
+    }
+}
+
+impl From<RecognitionError> for OmniscanError {
+    fn from(err: RecognitionError) -> Self {
+        OmniscanError::ImageProcessing(err.to_string())
     }
 }
 
