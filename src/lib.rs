@@ -25,12 +25,15 @@ pub use imaging::{
 };
 pub use layout::Template;
 pub use recognition::{
-    classify_bubble, classify_options, classify_question, classify_sheet,
-    estimate_section_background, measure_bubble, measure_sheet, measure_sheet_with_config,
-    resolve_bubble_geometry, resolve_sheet_geometry, resolve_sheet_geometry_with_config,
-    BackgroundStatus, BoundaryContainment, BubbleClassification, BubbleFeatures, BubbleMeasurement,
-    ClassificationReason, ClassificationState, ClassifierConfig, GeometryConfig, MeasurementStatus,
-    PixelRect, PixelSamplingZone, QuestionMeasurement, RecognitionError, ResolvedBubbleGeometry,
-    ResolvedQuestionGeometry, ResolvedSheetGeometry, SamplingConfig, ShapeSamplingGeometry,
-    SheetMeasurement, ZonePixelCounts, MAX_RASTER_DIMENSION,
+    aggregate_question, aggregate_question_classifications, aggregate_sheet,
+    aggregate_sheet_with_config, classify_bubble, classify_options, classify_question,
+    classify_sheet, estimate_section_background, measure_bubble, measure_sheet,
+    measure_sheet_with_config, resolve_bubble_geometry, resolve_sheet_geometry,
+    resolve_sheet_geometry_with_config, AmbiguityReason, BackgroundStatus, BoundaryContainment,
+    BubbleClassification, BubbleFeatures, BubbleMeasurement, ClassificationReason,
+    ClassificationState, ClassifierConfig, GeometryConfig, MeasurementStatus, PixelRect,
+    PixelSamplingZone, QuestionMeasurement, QuestionResponse, RecognitionError,
+    ResolvedBubbleGeometry, ResolvedQuestionGeometry, ResolvedSheetGeometry, ResponseState,
+    ResponseStatus, SamplingConfig, ShapeSamplingGeometry, SheetMeasurement, SheetResponse,
+    ZonePixelCounts, MAX_RASTER_DIMENSION,
 };
