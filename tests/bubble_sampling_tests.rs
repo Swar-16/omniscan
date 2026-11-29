@@ -988,6 +988,7 @@ fn test_33_section_fallback_order_independence() {
     let sheet_forward = ResolvedSheetGeometry {
         template_id: "sheet_forward".to_string(),
         canonical_dimensions: (1000, 1000),
+        candidate_id: None,
         questions: vec![q1.clone(), q2.clone()],
     };
     let m_forward = measure_sheet_with_config(&sheet_forward, &gray, &bin, &strict_config).unwrap();
@@ -996,6 +997,7 @@ fn test_33_section_fallback_order_independence() {
     let sheet_reversed = ResolvedSheetGeometry {
         template_id: "sheet_reversed".to_string(),
         canonical_dimensions: (1000, 1000),
+        candidate_id: None,
         questions: vec![q2.clone(), q1.clone()],
     };
     let m_reversed =

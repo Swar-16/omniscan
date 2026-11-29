@@ -134,10 +134,70 @@ impl QuestionMeasurement {
     }
 }
 
-/// Complete sheet-level measurement container encompassing all questions.
+/// Measurement results for a single candidate ID digit column (10 digit options).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DigitColumnMeasurement {
+    pub column_index: usize,
+    pub options: Vec<BubbleMeasurement>,
+}
+
+impl DigitColumnMeasurement {
+    /// Retrieves a bubble measurement by its digit value (0..=9).
+    pub fn get_digit(&self, digit: u8) -> Option<&BubbleMeasurement> {
+        let label = digit.to_string();
+        self.options.iter().find(|o| o.label == label)
+    }
+
+    /// Whether all digit options in this column produced valid measurements.
+    pub fn is_valid(&self) -> bool {
+        self.options.iter().all(|o| o.is_valid())
+    }
+}
+
+/// Complete measurement container for the candidate ID grid.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CandidateIdMeasurement {
+    pub id: String,
+    pub columns: Vec<DigitColumnMeasurement>,
+}
+
+impl CandidateIdMeasurement {
+    /// Total number of digit columns.
+    #[inline]
+    pub fn column_count(&self) -> usize {
+        self.columns.len()
+    }
+
+    /// Total number of bubble measurements.
+    #[inline]
+    pub fn total_bubbles(&self) -> usize {
+        self.columns.iter().map(|c| c.options.len()).sum()
+    }
+
+    /// Retrieves column measurements by column index.
+    pub fn get_column(&self, column_index: usize) -> Option<&DigitColumnMeasurement> {
+        self.columns.iter().find(|c| c.column_index == column_index)
+    }
+
+    /// Iterates over all bubble measurements in the candidate ID grid.
+    pub fn all_bubbles(&self) -> impl Iterator<Item = (usize, &BubbleMeasurement)> {
+        self.columns
+            .iter()
+            .flat_map(|col| col.options.iter().map(move |b| (col.column_index, b)))
+    }
+
+    /// Whether all bubbles in the grid have valid measurements.
+    pub fn is_valid(&self) -> bool {
+        self.columns.iter().all(|c| c.is_valid())
+    }
+}
+
+/// Complete sheet-level measurement container encompassing questions and optional candidate ID grid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SheetMeasurement {
     pub template_id: String,
+    #[serde(default)]
+    pub candidate_id: Option<CandidateIdMeasurement>,
     pub questions: Vec<QuestionMeasurement>,
 }
 
@@ -152,6 +212,12 @@ impl SheetMeasurement {
     #[inline]
     pub fn total_bubbles(&self) -> usize {
         self.questions.iter().map(|q| q.options.len()).sum()
+    }
+
+    /// Total number of candidate ID bubble measurements, if present.
+    #[inline]
+    pub fn total_candidate_bubbles(&self) -> usize {
+        self.candidate_id.as_ref().map_or(0, |c| c.total_bubbles())
     }
 
     /// Retrieves question measurements by `question_id`.
@@ -171,9 +237,10 @@ impl SheetMeasurement {
             .flat_map(|q| q.options.iter().map(move |b| (q.question_id.as_str(), b)))
     }
 
-    /// Whether every bubble across all questions has a valid measurement.
+    /// Whether every bubble across questions and candidate ID grid has a valid measurement.
     pub fn is_valid(&self) -> bool {
         self.questions.iter().all(|q| q.is_valid())
+            && self.candidate_id.as_ref().is_none_or(|c| c.is_valid())
     }
 }
 
@@ -665,6 +732,108 @@ pub fn estimate_section_background(
     }
 }
 
+/// Helper to estimate the clean paper baseline for the candidate ID grid.
+///
+/// Collects local clean background means from unclipped options in the candidate grid and
+/// returns the median value if at least 3 eligible clean bubbles exist. Returns `None` if
+/// fewer than 3 clean bubbles are available (zero unsafe global page fallback).
+pub fn estimate_candidate_section_baseline(
+    candidate_bubbles: &[&ResolvedBubbleGeometry],
+    all_bubbles: &[&ResolvedBubbleGeometry],
+    gray_image: &GrayImage,
+    config: &SamplingConfig,
+) -> Option<f64> {
+    let mut clean_means: Vec<f64> = Vec::new();
+
+    let w = gray_image.width();
+    let h = gray_image.height();
+
+    for b in candidate_bubbles {
+        // Exclude clipped bubbles from baseline eligibility
+        if b.containment == BoundaryContainment::InteriorClipped
+            || b.containment == BoundaryContainment::AnnulusClipped
+        {
+            continue;
+        }
+
+        let bbox = &b.bounding_box;
+        let u_min = bbox.u_min.min(w.saturating_sub(1));
+        let u_max = bbox.u_max.min(w.saturating_sub(1));
+        let v_min = bbox.v_min.min(h.saturating_sub(1));
+        let v_max = bbox.v_max.min(h.saturating_sub(1));
+
+        let active_neighbors: Vec<&ResolvedBubbleGeometry> = all_bubbles
+            .iter()
+            .copied()
+            .filter(|n| {
+                !std::ptr::eq(*n, *b)
+                    && ((n.center.x - b.center.x).abs() > 1e-6
+                        || (n.center.y - b.center.y).abs() > 1e-6)
+                    && n.bounding_box.overlaps(&b.bounding_box)
+            })
+            .collect();
+
+        let mut bg_samples: Vec<u8> = Vec::new();
+        for v in v_min..=v_max {
+            for u in u_min..=u_max {
+                if b.is_background(u, v) {
+                    let mut masked = false;
+                    for n in &active_neighbors {
+                        if n.bounding_box.contains(u, v)
+                            && n.normalized_distance(u, v) <= config.neighbor_exclusion_factor
+                        {
+                            masked = true;
+                            break;
+                        }
+                    }
+                    if !masked {
+                        if let Some(g) = gray_image.get_pixel(u, v) {
+                            bg_samples.push(g);
+                        }
+                    }
+                }
+            }
+        }
+
+        let expected_bg_area = b.shape_geometry.background_area_px();
+        let min_required_bg = config
+            .min_background_samples
+            .max((0.25 * expected_bg_area).floor() as usize);
+
+        if bg_samples.len() >= min_required_bg {
+            bg_samples.sort_unstable();
+            let trim_count =
+                ((bg_samples.len() as f64) * config.background_trim_percentile).round() as usize;
+            let surviving = &bg_samples[trim_count..];
+            if !surviving.is_empty() {
+                let mean =
+                    surviving.iter().map(|&x| x as f64).sum::<f64>() / (surviving.len() as f64);
+                let var = surviving
+                    .iter()
+                    .map(|&x| {
+                        let d = (x as f64) - mean;
+                        d * d
+                    })
+                    .sum::<f64>()
+                    / (surviving.len() as f64);
+                let std = var.sqrt();
+                if std <= config.max_background_std_dev {
+                    clean_means.push(mean);
+                }
+            }
+        }
+    }
+
+    // Require at least 3 eligible clean bubbles across candidate grid
+    if clean_means.len() < 3 {
+        None
+    } else {
+        clean_means.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median = clean_means[clean_means.len() / 2];
+        Some(median)
+    }
+}
+
 /// Measures all bubbles across all questions in a resolved sheet with default configuration.
 pub fn measure_sheet(
     sheet_geometry: &ResolvedSheetGeometry,
@@ -703,12 +872,15 @@ pub fn measure_sheet_with_config(
         });
     }
 
-    // 2. Pre-collect all bubbles for neighborhood query
-    let all_bubbles: Vec<&ResolvedBubbleGeometry> = sheet_geometry
+    // 2. Pre-collect all bubbles for neighborhood query (questions + candidate ID)
+    let mut all_bubbles: Vec<&ResolvedBubbleGeometry> = sheet_geometry
         .questions
         .iter()
         .flat_map(|q| q.options.iter())
         .collect();
+    if let Some(ref cid) = sheet_geometry.candidate_id {
+        all_bubbles.extend(cid.all_bubbles());
+    }
 
     // 3. Group questions by section and estimate section baselines
     let mut section_bubbles: HashMap<&str, Vec<&ResolvedBubbleGeometry>> = HashMap::new();
@@ -725,7 +897,42 @@ pub fn measure_sheet_with_config(
         section_baselines.insert(sec_id, baseline);
     }
 
-    // 4. Measure each question and its options deterministically
+    // 4. Measure candidate ID bubbles if candidate grid is present
+    let candidate_measurement = match &sheet_geometry.candidate_id {
+        Some(cid_geom) => {
+            let cid_bubbles: Vec<&ResolvedBubbleGeometry> = cid_geom.all_bubbles().collect();
+            let candidate_baseline =
+                estimate_candidate_section_baseline(&cid_bubbles, &all_bubbles, gray_image, config);
+
+            let mut column_measurements = Vec::with_capacity(cid_geom.columns.len());
+            for col in &cid_geom.columns {
+                let mut option_measurements = Vec::with_capacity(col.digits.len());
+                for digit in &col.digits {
+                    let measurement = measure_bubble(
+                        &digit.geometry,
+                        gray_image,
+                        binary_image,
+                        &all_bubbles,
+                        candidate_baseline,
+                        config,
+                    )?;
+                    option_measurements.push(measurement);
+                }
+                column_measurements.push(DigitColumnMeasurement {
+                    column_index: col.column_index,
+                    options: option_measurements,
+                });
+            }
+
+            Some(CandidateIdMeasurement {
+                id: cid_geom.id.clone(),
+                columns: column_measurements,
+            })
+        }
+        None => None,
+    };
+
+    // 5. Measure each question and its options deterministically
     let mut question_measurements = Vec::with_capacity(sheet_geometry.questions.len());
 
     for q in &sheet_geometry.questions {
@@ -758,6 +965,7 @@ pub fn measure_sheet_with_config(
 
     Ok(SheetMeasurement {
         template_id: sheet_geometry.template_id.clone(),
+        candidate_id: candidate_measurement,
         questions: question_measurements,
     })
 }

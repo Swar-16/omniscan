@@ -27,7 +27,7 @@ use std::f64::consts::PI;
 use serde::{Deserialize, Serialize};
 
 use crate::core::Point2D;
-use crate::layout::{OptionLayout, OptionShape, QuestionType, Template};
+use crate::layout::{CandidateIdLayout, OptionLayout, OptionShape, QuestionType, Template};
 use crate::recognition::error::{RecognitionError, Result};
 
 /// Maximum permissible raster dimension (width or height) in canonical pixels.
@@ -517,11 +517,88 @@ impl ResolvedQuestionGeometry {
     }
 }
 
-/// Resolved sheet geometry collection encompassing all questions across all sections.
+/// Resolved geometry for a single digit bubble in the candidate ID matrix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedDigitBubbleGeometry {
+    pub column_index: usize,
+    pub digit_value: u8,
+    pub geometry: ResolvedBubbleGeometry,
+}
+
+/// Resolved geometry for one vertical digit column (10 digits).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedDigitColumnGeometry {
+    pub column_index: usize,
+    pub digits: Vec<ResolvedDigitBubbleGeometry>,
+}
+
+impl ResolvedDigitColumnGeometry {
+    /// Retrieves a digit bubble geometry by digit value (0..=9).
+    pub fn get_digit(&self, digit: u8) -> Option<&ResolvedBubbleGeometry> {
+        self.digits
+            .iter()
+            .find(|d| d.digit_value == digit)
+            .map(|d| &d.geometry)
+    }
+
+    /// Whether all digit options in this column have valid, unclipped interior geometry.
+    pub fn is_valid_for_measurement(&self) -> bool {
+        self.digits
+            .iter()
+            .all(|d| d.geometry.is_valid_for_measurement())
+    }
+}
+
+/// Resolved geometry for the complete candidate ID grid (e.g. 6x10).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedCandidateIdGeometry {
+    pub id: String,
+    pub columns: Vec<ResolvedDigitColumnGeometry>,
+    pub bounding_box: PixelRect,
+}
+
+impl ResolvedCandidateIdGeometry {
+    /// Total number of digit columns.
+    #[inline]
+    pub fn column_count(&self) -> usize {
+        self.columns.len()
+    }
+
+    /// Total number of resolved bubbles in the candidate ID grid.
+    #[inline]
+    pub fn total_bubbles(&self) -> usize {
+        self.columns.iter().map(|col| col.digits.len()).sum()
+    }
+
+    /// Iterates over all resolved bubble geometries in column-major order.
+    pub fn all_bubbles(&self) -> impl Iterator<Item = &ResolvedBubbleGeometry> {
+        self.columns
+            .iter()
+            .flat_map(|col| col.digits.iter().map(|d| &d.geometry))
+    }
+
+    /// Retrieves the bubble geometry for a specific column and digit value.
+    pub fn get_bubble(
+        &self,
+        column_index: usize,
+        digit_value: u8,
+    ) -> Option<&ResolvedBubbleGeometry> {
+        self.columns.get(column_index)?.get_digit(digit_value)
+    }
+
+    /// Whether all candidate bubbles have valid, unclipped interior geometry.
+    pub fn is_valid_for_measurement(&self) -> bool {
+        self.all_bubbles().all(|b| b.is_valid_for_measurement())
+    }
+}
+
+/// Resolved sheet geometry collection encompassing questions and optional candidate ID grid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedSheetGeometry {
     pub template_id: String,
     pub canonical_dimensions: (u32, u32),
+    #[serde(default)]
+    pub candidate_id: Option<ResolvedCandidateIdGeometry>,
     pub questions: Vec<ResolvedQuestionGeometry>,
 }
 
@@ -536,6 +613,12 @@ impl ResolvedSheetGeometry {
     #[inline]
     pub fn total_bubbles(&self) -> usize {
         self.questions.iter().map(|q| q.options.len()).sum()
+    }
+
+    /// Total number of candidate ID bubbles, if present.
+    #[inline]
+    pub fn total_candidate_bubbles(&self) -> usize {
+        self.candidate_id.as_ref().map_or(0, |c| c.total_bubbles())
     }
 
     /// Retrieves a question by its unique `question_id`.
@@ -569,9 +652,13 @@ impl ResolvedSheetGeometry {
             .count()
     }
 
-    /// Returns `true` if every bubble across all questions has a valid interior.
+    /// Returns `true` if every bubble across questions and candidate ID grid has a valid interior.
     pub fn is_valid_for_measurement(&self) -> bool {
         self.clipped_interior_count() == 0
+            && self
+                .candidate_id
+                .as_ref()
+                .is_none_or(|c| c.is_valid_for_measurement())
     }
 }
 
@@ -668,18 +755,24 @@ impl GeometryConfig {
     }
 }
 
-/// Resolves pixel-space geometry for a single option bubble.
+/// Core generic resolution primitive mapping normalized bubble coordinates to canonical pixel geometry.
 ///
-/// Maps normalized template coordinates `(center, radius, shape)` into continuous canonical
-/// pixel coordinates and integer bounding boxes, validating normalized coordinate bounds,
-/// sampling resolution, and boundary containment.
-pub fn resolve_bubble_geometry(
-    question_id: &str,
-    option: &OptionLayout,
+/// Validates raster dimensions, finite coordinates, normalized boundaries [0.0, 1.0], positive radius,
+/// derives shape-specific concentric sampling geometry, verifies sampling resolution, determines
+/// continuous boundary containment, and calculates discrete raster ROI intersection.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_bubble_geometry_core(
+    context_id: &str,
+    label: &str,
+    center: Point2D,
+    radius: f64,
+    shape: OptionShape,
     canonical_width: u32,
     canonical_height: u32,
     config: &GeometryConfig,
 ) -> Result<ResolvedBubbleGeometry> {
+    config.validate()?;
+
     // 1. Validate raster dimensions
     if canonical_width == 0
         || canonical_height == 0
@@ -694,59 +787,58 @@ pub fn resolve_bubble_geometry(
     }
 
     // 2. Validate finite coordinates
-    if option.center.x.is_nan()
-        || option.center.x.is_infinite()
-        || option.center.y.is_nan()
-        || option.center.y.is_infinite()
-        || option.radius.is_nan()
-        || option.radius.is_infinite()
+    if center.x.is_nan()
+        || center.x.is_infinite()
+        || center.y.is_nan()
+        || center.y.is_infinite()
+        || radius.is_nan()
+        || radius.is_infinite()
     {
         return Err(RecognitionError::NonFiniteGeometry {
-            question: question_id.to_string(),
-            option: option.label.clone(),
-            x: option.center.x,
-            y: option.center.y,
-            radius: option.radius,
+            question: context_id.to_string(),
+            option: label.to_string(),
+            x: center.x,
+            y: center.y,
+            radius,
         });
     }
 
     // 3. Validate normalized center coordinates within [0.0, 1.0]
-    if !(0.0..=1.0).contains(&option.center.x) || !(0.0..=1.0).contains(&option.center.y) {
+    if !(0.0..=1.0).contains(&center.x) || !(0.0..=1.0).contains(&center.y) {
         return Err(RecognitionError::InvalidNormalizedCoordinate {
-            question: question_id.to_string(),
-            option: option.label.clone(),
-            x: option.center.x,
-            y: option.center.y,
+            question: context_id.to_string(),
+            option: label.to_string(),
+            x: center.x,
+            y: center.y,
         });
     }
 
     // 4. Validate positive radius
-    if option.radius <= 0.0 {
+    if radius <= 0.0 {
         return Err(RecognitionError::InvalidRadius {
-            question: question_id.to_string(),
-            option: option.label.clone(),
-            radius: option.radius,
+            question: context_id.to_string(),
+            option: label.to_string(),
+            radius,
         });
     }
 
     // 5. Compute continuous canonical center (zero offset convention)
     let w_f64 = canonical_width as f64;
     let h_f64 = canonical_height as f64;
-    let x_c = option.center.x * w_f64;
-    let y_c = option.center.y * h_f64;
-    let radius_px = option.radius * w_f64;
+    let x_c = center.x * w_f64;
+    let y_c = center.y * h_f64;
+    let radius_px = radius * w_f64;
 
     if !x_c.is_finite() || !y_c.is_finite() || !radius_px.is_finite() {
         return Err(RecognitionError::CoordinateOverflow(format!(
-            "Derived pixel center ({x_c}, {y_c}) or radius {radius_px} is not finite for option '{}'",
-            option.label
+            "Derived pixel center ({x_c}, {y_c}) or radius {radius_px} is not finite for option '{label}'",
         )));
     }
 
-    let center = Point2D::new(x_c, y_c);
+    let center_px = Point2D::new(x_c, y_c);
 
     // 6. Construct shape-specific sampling geometry
-    let shape_geometry = match option.shape {
+    let shape_geometry = match shape {
         OptionShape::Circle => {
             let interior_radius_px = radius_px * config.interior_erosion_factor;
             let bg_inner_radius_px = radius_px * config.bg_annulus_inner_factor;
@@ -818,8 +910,7 @@ pub fn resolve_bubble_geometry(
         || !background_area.is_finite()
     {
         return Err(RecognitionError::CoordinateOverflow(format!(
-            "Derived sampling extents are not finite for option '{}'",
-            option.label
+            "Derived sampling extents are not finite for option '{label}'",
         )));
     }
 
@@ -828,8 +919,8 @@ pub fn resolve_bubble_geometry(
         || interior_area < config.min_interior_area_px
     {
         return Err(RecognitionError::InsufficientSamplingResolution {
-            question: question_id.to_string(),
-            option: option.label.clone(),
+            question: context_id.to_string(),
+            option: label.to_string(),
             interior_extent_px: min_interior_extent,
             min_extent_px: config.min_interior_radius_px,
             interior_area_px: interior_area,
@@ -883,8 +974,7 @@ pub fn resolve_bubble_geometry(
         || bg_max_y > MAX_SAFE_CONVERSION_FLOAT
     {
         return Err(RecognitionError::CoordinateOverflow(format!(
-            "Derived bounding coordinates [{bg_min_x}, {bg_max_x}] x [{bg_min_y}, {bg_max_y}] exceed safe integer conversion limits for option '{}'",
-            option.label
+            "Derived bounding coordinates [{bg_min_x}, {bg_max_x}] x [{bg_min_y}, {bg_max_y}] exceed safe integer conversion limits for option '{label}'",
         )));
     }
 
@@ -904,8 +994,8 @@ pub fn resolve_bubble_geometry(
 
     if intersect_u_min > intersect_u_max || intersect_v_min > intersect_v_max {
         return Err(RecognitionError::EmptyRoiIntersection {
-            question: question_id.to_string(),
-            option: option.label.clone(),
+            question: context_id.to_string(),
+            option: label.to_string(),
             raw_u_min: u_min_raw,
             raw_u_max: u_max_raw,
             raw_v_min: v_min_raw,
@@ -923,13 +1013,120 @@ pub fn resolve_bubble_geometry(
     )?;
 
     Ok(ResolvedBubbleGeometry {
-        label: option.label.clone(),
-        shape: option.shape,
-        center,
+        label: label.to_string(),
+        shape,
+        center: center_px,
         radius_px,
         shape_geometry,
         bounding_box,
         containment,
+    })
+}
+
+/// Resolves pixel-space geometry for a single option bubble.
+///
+/// Maps normalized template coordinates `(center, radius, shape)` into continuous canonical
+/// pixel coordinates and integer bounding boxes, validating normalized coordinate bounds,
+/// sampling resolution, and boundary containment.
+pub fn resolve_bubble_geometry(
+    question_id: &str,
+    option: &OptionLayout,
+    canonical_width: u32,
+    canonical_height: u32,
+    config: &GeometryConfig,
+) -> Result<ResolvedBubbleGeometry> {
+    resolve_bubble_geometry_core(
+        question_id,
+        &option.label,
+        option.center,
+        option.radius,
+        option.shape,
+        canonical_width,
+        canonical_height,
+        config,
+    )
+}
+
+/// Resolves pixel-space geometry for a candidate ID bubble grid from its normalized layout.
+///
+/// Resolves `layout.digit_columns` columns x `layout.digits_per_column` rows of circular bubbles,
+/// deriving continuous pixel coordinates, discrete integer bounding boxes, and an overall grid
+/// bounding box.
+pub fn resolve_candidate_id_geometry(
+    layout: &CandidateIdLayout,
+    canonical_width: u32,
+    canonical_height: u32,
+    config: &GeometryConfig,
+) -> Result<ResolvedCandidateIdGeometry> {
+    config.validate()?;
+
+    if canonical_width == 0
+        || canonical_height == 0
+        || canonical_width > MAX_RASTER_DIMENSION
+        || canonical_height > MAX_RASTER_DIMENSION
+    {
+        return Err(RecognitionError::InvalidRasterDimensions {
+            width: canonical_width,
+            height: canonical_height,
+            max: MAX_RASTER_DIMENSION,
+        });
+    }
+
+    let mut columns = Vec::with_capacity(layout.digit_columns);
+
+    let mut overall_u_min = u32::MAX;
+    let mut overall_v_min = u32::MAX;
+    let mut overall_u_max = 0;
+    let mut overall_v_max = 0;
+
+    for col in 0..layout.digit_columns {
+        let mut digits = Vec::with_capacity(layout.digits_per_column);
+        let col_context = format!("{}_col_{col}", layout.id);
+
+        for row in 0..layout.digits_per_column {
+            let u_norm = layout.origin.x + (col as f64) * layout.column_spacing;
+            let v_norm = layout.origin.y + (row as f64) * layout.row_spacing;
+            let digit_label = row.to_string();
+
+            let bubble_geom = resolve_bubble_geometry_core(
+                &col_context,
+                &digit_label,
+                Point2D::new(u_norm, v_norm),
+                layout.bubble_radius,
+                OptionShape::Circle,
+                canonical_width,
+                canonical_height,
+                config,
+            )?;
+
+            overall_u_min = overall_u_min.min(bubble_geom.bounding_box.u_min);
+            overall_v_min = overall_v_min.min(bubble_geom.bounding_box.v_min);
+            overall_u_max = overall_u_max.max(bubble_geom.bounding_box.u_max);
+            overall_v_max = overall_v_max.max(bubble_geom.bounding_box.v_max);
+
+            digits.push(ResolvedDigitBubbleGeometry {
+                column_index: col,
+                digit_value: row as u8,
+                geometry: bubble_geom,
+            });
+        }
+
+        columns.push(ResolvedDigitColumnGeometry {
+            column_index: col,
+            digits,
+        });
+    }
+
+    let bounding_box = if overall_u_min <= overall_u_max && overall_v_min <= overall_v_max {
+        PixelRect::new(overall_u_min, overall_v_min, overall_u_max, overall_v_max)
+    } else {
+        PixelRect::new(0, 0, 0, 0)
+    };
+
+    Ok(ResolvedCandidateIdGeometry {
+        id: layout.id.clone(),
+        columns,
+        bounding_box,
     })
 }
 
@@ -995,9 +1192,20 @@ pub fn resolve_sheet_geometry_with_config(
         }
     }
 
+    let resolved_candidate_id = match &template.candidate_id {
+        Some(cid_layout) => Some(resolve_candidate_id_geometry(
+            cid_layout,
+            canonical_width,
+            canonical_height,
+            config,
+        )?),
+        None => None,
+    };
+
     Ok(ResolvedSheetGeometry {
         template_id: template.template_id.clone(),
         canonical_dimensions: (canonical_width, canonical_height),
+        candidate_id: resolved_candidate_id,
         questions: resolved_questions,
     })
 }

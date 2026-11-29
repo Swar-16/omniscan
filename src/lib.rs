@@ -3,6 +3,7 @@
 //! This library crate exposes the foundational domain types, errors, CLI definitions,
 //! normalized layout templates, dataset manifests, ground-truth parsers, and imaging abstractions.
 
+pub mod candidate;
 pub mod cli;
 pub mod core;
 pub mod error;
@@ -12,6 +13,13 @@ pub mod layout;
 pub mod manifest;
 pub mod recognition;
 
+pub use candidate::{
+    classify_digit_column, classify_digit_column_full, decode_candidate_id,
+    decode_candidate_id_full, decode_candidate_id_with_config, decode_optional_candidate_id,
+    decode_required_candidate_id, CandidateDecodingError, CandidateIdDecodingResult,
+    ClassifiedDigitColumn, DecodedCandidateId, DigitColumnOutcome, CANDIDATE_ID_COLUMN_COUNT,
+    CANDIDATE_ID_DIGITS_PER_COLUMN,
+};
 pub use cli::{Cli, Commands, PreprocessMethod};
 pub use error::{ImageError, OmniscanError, Result};
 pub use imaging::{
@@ -29,15 +37,17 @@ pub use recognition::{
     aggregate_question, aggregate_question_classifications, aggregate_sheet,
     aggregate_sheet_with_config, analyze_sheet_responses, analyze_sheet_responses_with_config,
     classify_bubble, classify_options, classify_question, classify_sheet,
-    estimate_section_background, generate_recognition_report, measure_bubble, measure_sheet,
-    measure_sheet_with_config, resolve_bubble_geometry, resolve_sheet_geometry,
+    estimate_candidate_section_baseline, estimate_section_background, generate_recognition_report,
+    measure_bubble, measure_sheet, measure_sheet_with_config, resolve_bubble_geometry,
+    resolve_bubble_geometry_core, resolve_candidate_id_geometry, resolve_sheet_geometry,
     resolve_sheet_geometry_with_config, AmbiguityReason, BackgroundStatus, BoundaryContainment,
     BubbleClassification, BubbleClassificationCounts, BubbleFeatures, BubbleMeasurement,
-    ClassificationReason, ClassificationState, ClassifierConfig, GeometryConfig, MeasurementStatus,
-    PixelRect, PixelSamplingZone, QuestionMeasurement, QuestionResponse, RecognitionError,
-    RecognitionOutcome, RecognitionPipelineResult, RecognitionStageTimings, RecognitionSummary,
-    ResolvedBubbleGeometry, ResolvedQuestionGeometry, ResolvedSheetGeometry, ResponseState,
-    ResponseStatus, SamplingConfig, ShapeSamplingGeometry, SheetMeasurement,
-    SheetRecognitionReport, SheetResponse, SheetResponseReport, ZonePixelCounts,
-    MAX_RASTER_DIMENSION, RECOGNITION_REPORT_SCHEMA_VERSION,
+    CandidateIdMeasurement, ClassificationReason, ClassificationState, ClassifierConfig,
+    DigitColumnMeasurement, GeometryConfig, MeasurementStatus, PixelRect, PixelSamplingZone,
+    QuestionMeasurement, QuestionResponse, RecognitionError, RecognitionOutcome,
+    RecognitionPipelineResult, RecognitionStageTimings, RecognitionSummary, ResolvedBubbleGeometry,
+    ResolvedCandidateIdGeometry, ResolvedDigitBubbleGeometry, ResolvedDigitColumnGeometry,
+    ResolvedQuestionGeometry, ResolvedSheetGeometry, ResponseState, ResponseStatus, SamplingConfig,
+    ShapeSamplingGeometry, SheetMeasurement, SheetRecognitionReport, SheetResponse,
+    SheetResponseReport, ZonePixelCounts, MAX_RASTER_DIMENSION, RECOGNITION_REPORT_SCHEMA_VERSION,
 };
