@@ -18,10 +18,12 @@
 
 use opencv::core::{Mat, Point, Rect, Scalar, Size, CV_8UC1, CV_8UC3};
 use opencv::imgproc::{
-    circle, cvt_color, ellipse, rectangle, COLOR_GRAY2BGR, COLOR_RGB2BGR, LINE_AA,
+    circle, cvt_color, ellipse, put_text, rectangle, COLOR_GRAY2BGR, COLOR_RGB2BGR,
+    FONT_HERSHEY_SIMPLEX, LINE_AA,
 };
 use opencv::prelude::*;
 
+use crate::candidate::{CandidateIdDecodingResult, DigitColumnOutcome};
 use crate::error::ImageError;
 use crate::imaging::buffer::{ImageBuffer, PixelFormat};
 use crate::layout::QuestionType;
@@ -60,6 +62,7 @@ struct OverlayColors {
     conflicting_red: Scalar,
     guide_cyan: Scalar,
     guide_magenta: Scalar,
+    text_dark: Scalar,
 }
 
 impl Default for OverlayColors {
@@ -72,6 +75,7 @@ impl Default for OverlayColors {
             conflicting_red: Scalar::new(0.0, 0.0, 220.0, 0.0),
             guide_cyan: Scalar::new(255.0, 255.0, 0.0, 0.0),
             guide_magenta: Scalar::new(255.0, 0.0, 255.0, 0.0),
+            text_dark: Scalar::new(60.0, 60.0, 60.0, 0.0),
         }
     }
 }
@@ -88,7 +92,13 @@ pub fn render_debug_overlay(
     geometry: &ResolvedSheetGeometry,
     responses: &SheetResponse,
 ) -> Result<ImageBuffer, ImageError> {
-    render_debug_overlay_with_config(base_image, geometry, responses, &OverlayConfig::default())
+    render_debug_overlay_full(
+        base_image,
+        geometry,
+        responses,
+        None,
+        &OverlayConfig::default(),
+    )
 }
 
 /// Renders a visual debug overlay using custom [`OverlayConfig`] options.
@@ -96,6 +106,33 @@ pub fn render_debug_overlay_with_config(
     base_image: &ImageBuffer,
     geometry: &ResolvedSheetGeometry,
     responses: &SheetResponse,
+    config: &OverlayConfig,
+) -> Result<ImageBuffer, ImageError> {
+    render_debug_overlay_full(base_image, geometry, responses, None, config)
+}
+
+/// Renders a visual debug overlay including candidate ID grid annotations.
+pub fn render_debug_overlay_with_candidate(
+    base_image: &ImageBuffer,
+    geometry: &ResolvedSheetGeometry,
+    responses: &SheetResponse,
+    candidate_decoding: Option<&CandidateIdDecodingResult>,
+) -> Result<ImageBuffer, ImageError> {
+    render_debug_overlay_full(
+        base_image,
+        geometry,
+        responses,
+        candidate_decoding,
+        &OverlayConfig::default(),
+    )
+}
+
+/// Renders a visual debug overlay with candidate ID annotations and custom [`OverlayConfig`] options.
+pub fn render_debug_overlay_full(
+    base_image: &ImageBuffer,
+    geometry: &ResolvedSheetGeometry,
+    responses: &SheetResponse,
+    candidate_decoding: Option<&CandidateIdDecodingResult>,
     config: &OverlayConfig,
 ) -> Result<ImageBuffer, ImageError> {
     let width = base_image.width();
@@ -155,6 +192,118 @@ pub fn render_debug_overlay_with_config(
             // Optionally draw sampling guides
             if config.draw_sampling_guides {
                 draw_sampling_guides(&mut bgr_mat, b_geom, &colors)?;
+            }
+        }
+    }
+
+    // 2b. Iterate over candidate ID grid if present
+    if let Some(ref cid_geom) = geometry.candidate_id {
+        for col_geom in &cid_geom.columns {
+            let col_outcome = candidate_decoding.and_then(|cd| {
+                cd.columns
+                    .iter()
+                    .find(|c| c.column_index == col_geom.column_index)
+            });
+
+            let is_col_multiple = col_outcome
+                .is_some_and(|c| matches!(c.outcome, DigitColumnOutcome::Multiple { .. }));
+            let is_col_uncertain = col_outcome
+                .is_some_and(|c| matches!(c.outcome, DigitColumnOutcome::Uncertain { .. }));
+
+            // Column bounding box highlight for multiple or uncertain marks
+            if is_col_multiple || is_col_uncertain {
+                let box_color = if is_col_multiple {
+                    colors.conflicting_red
+                } else {
+                    colors.uncertain_orange
+                };
+
+                let mut min_x = i32::MAX;
+                let mut min_y = i32::MAX;
+                let mut max_x = i32::MIN;
+                let mut max_y = i32::MIN;
+
+                for db in &col_geom.digits {
+                    let bb = &db.geometry.bounding_box;
+                    min_x = min_x.min(bb.u_min as i32);
+                    min_y = min_y.min(bb.v_min as i32);
+                    max_x = max_x.max(bb.u_max as i32);
+                    max_y = max_y.max(bb.v_max as i32);
+                }
+
+                if min_x < max_x && min_y < max_y {
+                    let pad = 3;
+                    let col_rect = Rect::new(
+                        (min_x - pad).max(0),
+                        (min_y - pad).max(0),
+                        (max_x - min_x + 2 * pad + 1).max(1),
+                        (max_y - min_y + 2 * pad + 1).max(1),
+                    );
+                    rectangle(&mut bgr_mat, col_rect, box_color, 2, LINE_AA, 0).map_err(|e| {
+                        ImageError::PreprocessingFailed(format!("OpenCV rectangle failed: {e}"))
+                    })?;
+                }
+            }
+
+            for digit_bubble in &col_geom.digits {
+                let b_geom = &digit_bubble.geometry;
+                let digit_char = (b'0' + digit_bubble.digit_value) as char;
+                let digit_label = digit_char.to_string();
+
+                let classification = col_outcome.and_then(|c| {
+                    c.classifications
+                        .iter()
+                        .find(|cls| cls.label == digit_label)
+                });
+
+                let (color, thickness) = match classification {
+                    Some(c) => match c.state {
+                        ClassificationState::Filled => {
+                            if is_col_multiple {
+                                (colors.conflicting_red, config.primary_thickness)
+                            } else {
+                                (colors.filled_green, config.primary_thickness)
+                            }
+                        }
+                        ClassificationState::Blank => {
+                            (colors.empty_grey, config.secondary_thickness)
+                        }
+                        ClassificationState::Uncertain => {
+                            (colors.uncertain_orange, config.primary_thickness)
+                        }
+                    },
+                    None => (colors.empty_grey, config.secondary_thickness),
+                };
+
+                // Draw candidate bubble perimeter
+                draw_bubble_shape(&mut bgr_mat, b_geom, color, thickness)?;
+
+                // Draw digit value guide text
+                let text_color = match classification {
+                    Some(c) if c.state == ClassificationState::Filled => {
+                        Scalar::new(255.0, 255.0, 255.0, 0.0)
+                    }
+                    _ => colors.text_dark,
+                };
+                let center_x = b_geom.center.x.round() as i32;
+                let center_y = b_geom.center.y.round() as i32;
+                let text_origin = Point::new(center_x - 3, center_y + 4);
+                let _ = put_text(
+                    &mut bgr_mat,
+                    &digit_label,
+                    text_origin,
+                    FONT_HERSHEY_SIMPLEX,
+                    0.35,
+                    text_color,
+                    1,
+                    LINE_AA,
+                    false,
+                );
+
+                // Optionally draw sampling guides
+                if config.draw_sampling_guides {
+                    draw_sampling_guides(&mut bgr_mat, b_geom, &colors)?;
+                }
             }
         }
     }

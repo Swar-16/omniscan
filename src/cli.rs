@@ -155,6 +155,10 @@ pub enum Commands {
         #[arg(short, long)]
         answer_key: Option<PathBuf>,
 
+        /// Path to candidate roster mapping CSV (M5)
+        #[arg(short = 'm', long)]
+        candidate_mapping: Option<PathBuf>,
+
         /// Overwrite existing output files if they already exist
         #[arg(long, default_value_t = false)]
         overwrite: bool,
@@ -259,6 +263,73 @@ mod tests {
                 interpolation: InterpolationChoice::Bilinear,
                 border_mode: BorderChoice::White,
                 answer_key: Some(PathBuf::from("key.json")),
+                candidate_mapping: None,
+                overwrite: false,
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_process_command_with_candidate_mapping() {
+        let args = [
+            "omniscan",
+            "process",
+            "exam.png",
+            "--template",
+            "sheet.json",
+            "--candidate-mapping",
+            "roster.csv",
+            "--output",
+            "out_dir",
+        ];
+        let cli = Cli::try_parse_from(args).expect("Failed to parse process command with mapping");
+        assert_eq!(
+            cli.command,
+            Commands::Process {
+                image: PathBuf::from("exam.png"),
+                template: PathBuf::from("sheet.json"),
+                output: Some(PathBuf::from("out_dir")),
+                rectified_output: None,
+                diagnostics_output: None,
+                results_output: None,
+                overlay_output: None,
+                binarization: BinarizationChoice::Otsu,
+                interpolation: InterpolationChoice::Bilinear,
+                border_mode: BorderChoice::White,
+                answer_key: None,
+                candidate_mapping: Some(PathBuf::from("roster.csv")),
+                overwrite: false,
+            }
+        );
+
+        let args_short = [
+            "omniscan",
+            "process",
+            "exam.png",
+            "-t",
+            "sheet.json",
+            "-m",
+            "roster.csv",
+            "-o",
+            "out_dir",
+        ];
+        let cli_short =
+            Cli::try_parse_from(args_short).expect("Failed to parse process command with short -m");
+        assert_eq!(
+            cli_short.command,
+            Commands::Process {
+                image: PathBuf::from("exam.png"),
+                template: PathBuf::from("sheet.json"),
+                output: Some(PathBuf::from("out_dir")),
+                rectified_output: None,
+                diagnostics_output: None,
+                results_output: None,
+                overlay_output: None,
+                binarization: BinarizationChoice::Otsu,
+                interpolation: InterpolationChoice::Bilinear,
+                border_mode: BorderChoice::White,
+                answer_key: None,
+                candidate_mapping: Some(PathBuf::from("roster.csv")),
                 overwrite: false,
             }
         );
@@ -303,6 +374,7 @@ mod tests {
                 interpolation: InterpolationChoice::Nearest,
                 border_mode: BorderChoice::Replicate,
                 answer_key: None,
+                candidate_mapping: None,
                 overwrite: true,
             }
         );
@@ -334,6 +406,7 @@ mod tests {
                 interpolation: InterpolationChoice::Bilinear,
                 border_mode: BorderChoice::White,
                 answer_key: None,
+                candidate_mapping: None,
                 overwrite: false,
             }
         );

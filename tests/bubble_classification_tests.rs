@@ -620,6 +620,7 @@ fn test_19_classify_question_and_sheet_helpers() {
 
     let sheet = SheetMeasurement {
         template_id: "test_template".to_string(),
+        candidate_id: None,
         questions: vec![q],
     };
 

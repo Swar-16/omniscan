@@ -20,6 +20,13 @@ pub mod error;
 pub mod geometry;
 pub mod sampling;
 
+pub use crate::candidate::{
+    classify_digit_column, classify_digit_column_full, decode_candidate_id,
+    decode_candidate_id_full, decode_candidate_id_with_config, decode_optional_candidate_id,
+    decode_required_candidate_id, CandidateDecodingError, CandidateIdDecodingResult,
+    ClassifiedDigitColumn, DecodedCandidateId, DigitColumnOutcome, CANDIDATE_ID_COLUMN_COUNT,
+    CANDIDATE_ID_DIGITS_PER_COLUMN,
+};
 pub use aggregation::{
     aggregate_question, aggregate_question_classifications, aggregate_sheet,
     aggregate_sheet_with_config, AmbiguityReason, QuestionResponse, ResponseState, ResponseStatus,
@@ -30,20 +37,23 @@ pub use classification::{
     ClassificationReason, ClassificationState, ClassifierConfig,
 };
 pub use diagnostics::{
-    generate_recognition_report, BubbleClassificationCounts, RecognitionOutcome,
-    RecognitionStageTimings, RecognitionSummary, SheetRecognitionReport, SheetResponseReport,
-    RECOGNITION_REPORT_SCHEMA_VERSION,
+    generate_recognition_report, generate_recognition_report_with_candidate_id,
+    BubbleClassificationCounts, RecognitionOutcome, RecognitionStageTimings, RecognitionSummary,
+    SheetRecognitionReport, SheetResponseReport, RECOGNITION_REPORT_SCHEMA_VERSION,
 };
 pub use error::{RecognitionError, Result};
 pub use geometry::{
-    resolve_bubble_geometry, resolve_sheet_geometry, resolve_sheet_geometry_with_config,
-    BoundaryContainment, GeometryConfig, PixelRect, PixelSamplingZone, ResolvedBubbleGeometry,
+    resolve_bubble_geometry, resolve_bubble_geometry_core, resolve_candidate_id_geometry,
+    resolve_sheet_geometry, resolve_sheet_geometry_with_config, BoundaryContainment,
+    GeometryConfig, PixelRect, PixelSamplingZone, ResolvedBubbleGeometry,
+    ResolvedCandidateIdGeometry, ResolvedDigitBubbleGeometry, ResolvedDigitColumnGeometry,
     ResolvedQuestionGeometry, ResolvedSheetGeometry, ShapeSamplingGeometry, ZonePixelCounts,
     MAX_RASTER_DIMENSION,
 };
 pub use sampling::{
-    estimate_section_background, measure_bubble, measure_sheet, measure_sheet_with_config,
-    BackgroundStatus, BubbleFeatures, BubbleMeasurement, MeasurementStatus, QuestionMeasurement,
+    estimate_candidate_section_baseline, estimate_section_background, measure_bubble,
+    measure_sheet, measure_sheet_with_config, BackgroundStatus, BubbleFeatures, BubbleMeasurement,
+    CandidateIdMeasurement, DigitColumnMeasurement, MeasurementStatus, QuestionMeasurement,
     SamplingConfig, SheetMeasurement,
 };
 

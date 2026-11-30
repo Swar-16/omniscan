@@ -572,6 +572,7 @@ fn test_15_question_ordering_preserved() {
 
     let sheet = SheetMeasurement {
         template_id: "test_template".to_string(),
+        candidate_id: None,
         questions: vec![q1, q2, q3],
     };
 
@@ -720,6 +721,7 @@ fn test_18_missing_or_unexpected_option_identifiers() {
     let q1 = mock_question("Q18A", 18, QuestionType::SingleChoice, &["A", "B"]);
     let sheet = SheetMeasurement {
         template_id: "test_template".to_string(),
+        candidate_id: None,
         questions: vec![q1],
     };
 
@@ -786,6 +788,7 @@ fn test_20_sheet_level_aggregation_across_mixed_question_types() {
 
     let sheet = SheetMeasurement {
         template_id: "mixed_sheet_template".to_string(),
+        candidate_id: None,
         questions: vec![q_sc, q_ms],
     };
 
