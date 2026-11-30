@@ -29,10 +29,13 @@ pub use candidate::{
 pub use cli::{Cli, Commands, PreprocessMethod};
 pub use error::{ImageError, OmniscanError, Result};
 pub use evaluation::{
-    validate_answer_key_against_template, AnswerKey, AnswerKeyBuilder, AnswerKeyBuilderError,
-    AnswerKeyQuestion, EvaluationError, MarkingRule, MarkingRuleValidationError,
-    PartialCreditPolicy, Score, ScoreError, ScoreParseError, ValidationOptions,
-    CURRENT_ANSWER_KEY_SCHEMA_VERSION,
+    div_round_ties_away_from_zero, evaluate_recognition_report, evaluate_sheet_responses,
+    evaluate_single_response, validate_answer_key_against_template, AnswerKey, AnswerKeyBuilder,
+    AnswerKeyBuilderError, AnswerKeyCsvError, AnswerKeyJsonError, AnswerKeyQuestion,
+    AssessmentEvaluation, AssessmentOutcome, CsvAnswerKeyConfig, EvaluationError, EvaluationStatus,
+    MarkingRule, MarkingRuleValidationError, PartialCreditPolicy, QuestionEvaluation, Score,
+    ScoreError, ScoreParseError, ValidationOptions, CURRENT_ANSWER_KEY_SCHEMA_VERSION,
+    EVALUATION_REPORT_SCHEMA_VERSION,
 };
 pub use imaging::{
     adaptive_gaussian_threshold, adaptive_gaussian_threshold_default, compute_latency_stats,
