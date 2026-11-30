@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::candidate::{CandidateIdentityResult, DecodedCandidateId};
+use crate::evaluation::AssessmentEvaluation;
 use crate::recognition::aggregation::{QuestionResponse, SheetResponse};
 use crate::recognition::classification::ClassificationState;
 
@@ -116,6 +117,9 @@ pub struct SheetRecognitionReport {
     /// Identity resolution result from candidate roster mapping (M5), if present in template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate_identity: Option<CandidateIdentityResult>,
+    /// Assessment evaluation result against answer key (M6), if answer key was provided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<AssessmentEvaluation>,
     /// High-level response and bubble count summary.
     pub summary: RecognitionSummary,
     /// Microsecond timing telemetry across all recognition stages.
@@ -141,6 +145,12 @@ impl SheetRecognitionReport {
     /// Deserializes a report from a JSON string.
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(json)
+    }
+
+    /// Attaches an assessment evaluation to this recognition report.
+    pub fn with_evaluation(mut self, evaluation: AssessmentEvaluation) -> Self {
+        self.evaluation = Some(evaluation);
+        self
     }
 }
 
@@ -195,6 +205,7 @@ pub fn generate_recognition_report_with_candidate_id(
         outcome,
         candidate_id_decoding,
         candidate_identity,
+        evaluation: None,
         summary,
         stage_timings,
         responses: responses.responses.clone(),

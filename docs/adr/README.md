@@ -14,5 +14,8 @@ ADRs record important technical choices and their status. A decision may be revi
 | ADR-008 | Confidence-aware recognition and human review | Accepted |
 | ADR-009 | Preserve original source documents | Accepted |
 | ADR-010 | Version templates and processing configuration | Accepted |
+| ADR-011 | Fixed-Point Decimal Arithmetic for Evaluation Scoring | Accepted |
+| ADR-012 | Decoupled Dual-Mode Evaluation Architecture | Accepted |
+| ADR-013 | Fail-Fast Answer-Key and Template Validation | Accepted |
 
 See each ADR for context, decision, consequences and open questions.

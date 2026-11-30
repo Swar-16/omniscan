@@ -2,7 +2,11 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::error::OmniscanError;
+use crate::evaluation::AnswerKey;
 
 /// Preprocessing binarization method choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default, Serialize, Deserialize)]
@@ -151,9 +155,17 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = BorderChoice::White)]
         border_mode: BorderChoice,
 
-        /// Path to the answer key JSON (reserved for downstream evaluation in M6)
-        #[arg(short, long)]
+        /// Path to the answer key file (JSON or CSV)
+        #[arg(short = 'k', long)]
         answer_key: Option<PathBuf>,
+
+        /// Allow partial answer keys that do not cover every question in the template
+        #[arg(long, default_value_t = false)]
+        allow_partial_key: bool,
+
+        /// Explicit output path for assessment evaluation JSON (overrides default in output directory)
+        #[arg(long)]
+        evaluation_output: Option<PathBuf>,
 
         /// Path to candidate roster mapping CSV (M5)
         #[arg(short = 'm', long)]
@@ -174,7 +186,7 @@ pub enum Commands {
         template: PathBuf,
 
         /// Path to the answer key JSON
-        #[arg(short, long)]
+        #[arg(short = 'k', long)]
         answer_key: Option<PathBuf>,
 
         /// Directory for batch CSV/JSON reports and diagnostics
@@ -184,12 +196,29 @@ pub enum Commands {
 
     /// Evaluate recognized responses against an answer key
     Evaluate {
-        /// Path to responses JSON file
-        responses: PathBuf,
+        /// Path to recognition results/responses JSON file
+        #[arg(value_name = "RESULTS_FILE")]
+        results: PathBuf,
 
-        /// Path to the answer key JSON file
-        #[arg(short, long)]
+        /// Path to the answer key file (JSON or CSV)
+        #[arg(short = 'k', long)]
         answer_key: PathBuf,
+
+        /// Optional path to the template JSON file for template-level key validation
+        #[arg(short, long)]
+        template: Option<PathBuf>,
+
+        /// Explicit output path for the evaluation report JSON
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// Allow partial answer keys that do not cover every question in the template
+        #[arg(long, default_value_t = false)]
+        allow_partial_key: bool,
+
+        /// Overwrite existing output files if they already exist
+        #[arg(long, default_value_t = false)]
+        overwrite: bool,
     },
 
     /// Run benchmark over a dataset manifest
@@ -201,6 +230,69 @@ pub enum Commands {
         #[arg(short, long)]
         template: PathBuf,
     },
+}
+
+/// Ingests an answer key from disk, detecting format via file extension (`.json` or `.csv`).
+///
+/// Kept strictly in the CLI/orchestration layer to maintain domain decoupling (ADR-012).
+pub fn load_answer_key(
+    path: &Path,
+    default_template_id: Option<&str>,
+) -> Result<AnswerKey, OmniscanError> {
+    if !path.exists() {
+        return Err(OmniscanError::Config(format!(
+            "Answer key file not found: '{}'",
+            path.display()
+        )));
+    }
+    if !path.is_file() {
+        return Err(OmniscanError::Config(format!(
+            "Answer key path is not a regular file: '{}'",
+            path.display()
+        )));
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    match ext.as_str() {
+        "json" => {
+            let content = fs::read_to_string(path).map_err(|e| {
+                OmniscanError::Config(format!(
+                    "Failed to read answer key JSON '{}': {e}",
+                    path.display()
+                ))
+            })?;
+            AnswerKey::from_json_str(&content).map_err(|e| {
+                OmniscanError::Config(format!(
+                    "Failed to parse answer key JSON '{}': {e}",
+                    path.display()
+                ))
+            })
+        }
+        "csv" => {
+            let template_id = default_template_id.unwrap_or("");
+            let content = fs::read_to_string(path).map_err(|e| {
+                OmniscanError::Config(format!(
+                    "Failed to read answer key CSV '{}': {e}",
+                    path.display()
+                ))
+            })?;
+            AnswerKey::from_csv_str(&content, template_id).map_err(|e| {
+                OmniscanError::Config(format!(
+                    "Failed to parse answer key CSV '{}': {e}",
+                    path.display()
+                ))
+            })
+        }
+        _ => Err(OmniscanError::Config(format!(
+            "Unsupported answer key format for '{}'. Expected '.json' or '.csv'",
+            path.display()
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +355,8 @@ mod tests {
                 interpolation: InterpolationChoice::Bilinear,
                 border_mode: BorderChoice::White,
                 answer_key: Some(PathBuf::from("key.json")),
+                allow_partial_key: false,
+                evaluation_output: None,
                 candidate_mapping: None,
                 overwrite: false,
             }
@@ -297,6 +391,8 @@ mod tests {
                 interpolation: InterpolationChoice::Bilinear,
                 border_mode: BorderChoice::White,
                 answer_key: None,
+                allow_partial_key: false,
+                evaluation_output: None,
                 candidate_mapping: Some(PathBuf::from("roster.csv")),
                 overwrite: false,
             }
@@ -329,6 +425,8 @@ mod tests {
                 interpolation: InterpolationChoice::Bilinear,
                 border_mode: BorderChoice::White,
                 answer_key: None,
+                allow_partial_key: false,
+                evaluation_output: None,
                 candidate_mapping: Some(PathBuf::from("roster.csv")),
                 overwrite: false,
             }
@@ -357,6 +455,11 @@ mod tests {
             "nearest",
             "--border-mode",
             "replicate",
+            "--answer-key",
+            "key.csv",
+            "--allow-partial-key",
+            "--evaluation-output",
+            "custom_eval.json",
             "--overwrite",
         ];
         let cli = Cli::try_parse_from(args).expect("Failed to parse custom process command");
@@ -373,7 +476,9 @@ mod tests {
                 binarization: BinarizationChoice::Adaptive,
                 interpolation: InterpolationChoice::Nearest,
                 border_mode: BorderChoice::Replicate,
-                answer_key: None,
+                answer_key: Some(PathBuf::from("key.csv")),
+                allow_partial_key: true,
+                evaluation_output: Some(PathBuf::from("custom_eval.json")),
                 candidate_mapping: None,
                 overwrite: true,
             }
@@ -406,8 +511,39 @@ mod tests {
                 interpolation: InterpolationChoice::Bilinear,
                 border_mode: BorderChoice::White,
                 answer_key: None,
+                allow_partial_key: false,
+                evaluation_output: None,
                 candidate_mapping: None,
                 overwrite: false,
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_evaluate_command() {
+        let args = [
+            "omniscan",
+            "evaluate",
+            "output/results.json",
+            "--answer-key",
+            "answer_key.json",
+            "--template",
+            "template.json",
+            "--output",
+            "output/eval.json",
+            "--allow-partial-key",
+            "--overwrite",
+        ];
+        let cli = Cli::try_parse_from(args).expect("Failed to parse evaluate command");
+        assert_eq!(
+            cli.command,
+            Commands::Evaluate {
+                results: PathBuf::from("output/results.json"),
+                answer_key: PathBuf::from("answer_key.json"),
+                template: Some(PathBuf::from("template.json")),
+                output: Some(PathBuf::from("output/eval.json")),
+                allow_partial_key: true,
+                overwrite: true,
             }
         );
     }
