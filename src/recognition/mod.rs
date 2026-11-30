@@ -37,9 +37,9 @@ pub use classification::{
     ClassificationReason, ClassificationState, ClassifierConfig,
 };
 pub use diagnostics::{
-    generate_recognition_report, BubbleClassificationCounts, RecognitionOutcome,
-    RecognitionStageTimings, RecognitionSummary, SheetRecognitionReport, SheetResponseReport,
-    RECOGNITION_REPORT_SCHEMA_VERSION,
+    generate_recognition_report, generate_recognition_report_with_candidate_id,
+    BubbleClassificationCounts, RecognitionOutcome, RecognitionStageTimings, RecognitionSummary,
+    SheetRecognitionReport, SheetResponseReport, RECOGNITION_REPORT_SCHEMA_VERSION,
 };
 pub use error::{RecognitionError, Result};
 pub use geometry::{

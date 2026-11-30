@@ -29,6 +29,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::candidate::{decode_candidate_id_full, resolve_candidate_identity, CandidateMapping};
 use crate::cli::{BinarizationChoice, BorderChoice, InterpolationChoice};
 use crate::error::{ImageError, OmniscanError};
 use crate::imaging::alignment::correspondence::{
@@ -47,7 +48,7 @@ use crate::imaging::buffer::{
     BinaryImage, GrayImage, ImageBuffer, PixelFormat, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXEL_BYTES,
 };
 use crate::imaging::opencv_adapter::{decode_image, is_supported_format, save_image};
-use crate::imaging::overlay::render_debug_overlay;
+use crate::imaging::overlay::render_debug_overlay_with_candidate;
 use crate::imaging::preprocessing::{
     adaptive_gaussian_threshold, otsu_threshold, to_grayscale, AdaptiveGaussianParams,
 };
@@ -57,7 +58,8 @@ use crate::imaging::rectification::{
 };
 use crate::layout::Template;
 use crate::recognition::{
-    analyze_sheet_responses, generate_recognition_report, SheetRecognitionReport,
+    analyze_sheet_responses, generate_recognition_report_with_candidate_id, ClassifierConfig,
+    SheetRecognitionReport,
 };
 
 /// Strongly-typed error conditions produced during alignment pipeline execution.
@@ -804,6 +806,7 @@ pub struct ProcessCommandConfig {
     pub border_mode: BorderChoice,
     pub answer_key: Option<PathBuf>,
     pub overwrite: bool,
+    pub candidate_mapping: Option<PathBuf>,
 }
 
 /// Executes the end-to-end alignment and recognition workflow from CLI configuration.
@@ -822,7 +825,37 @@ pub struct ProcessCommandConfig {
 pub fn execute_process_command(
     config: &ProcessCommandConfig,
 ) -> Result<ProcessCommandResult, OmniscanError> {
-    // 1. Validate input image path
+    // 1. Validate template path & load template
+    if !config.template_path.exists() {
+        return Err(OmniscanError::Template(format!(
+            "Template file not found: '{}'",
+            config.template_path.display()
+        )));
+    }
+    let template = Template::from_file(&config.template_path)?;
+
+    // 2. Load and validate candidate mapping, then validate candidate-grid availability
+    let candidate_mapping = match &config.candidate_mapping {
+        Some(mapping_path) => {
+            let mapping = CandidateMapping::from_path(mapping_path).map_err(|e| {
+                OmniscanError::Config(format!(
+                    "Failed to load candidate mapping from '{}': {e}",
+                    mapping_path.display()
+                ))
+            })?;
+            if template.candidate_id.is_none() {
+                return Err(OmniscanError::Config(format!(
+                    "Candidate mapping '{}' was supplied, but template '{}' does not define a candidate ID layout",
+                    mapping_path.display(),
+                    template.template_id
+                )));
+            }
+            Some(mapping)
+        }
+        None => None,
+    };
+
+    // 3. Validate input image path
     if !config.image_path.exists() {
         return Err(ImageError::FileNotFound {
             path: config.image_path.display().to_string(),
@@ -849,15 +882,6 @@ pub fn execute_process_command(
         }
         .into());
     }
-
-    // 2. Validate template path & load template
-    if !config.template_path.exists() {
-        return Err(OmniscanError::Template(format!(
-            "Template file not found: '{}'",
-            config.template_path.display()
-        )));
-    }
-    let template = Template::from_file(&config.template_path)?;
 
     // 3. Resolve output destinations
     if config.output_dir.is_none()
@@ -908,7 +932,9 @@ pub fn execute_process_command(
 
     let results_path: Option<PathBuf> = match (&config.results_output, &config.output_dir) {
         (Some(r), _) => Some(r.clone()),
-        (None, Some(out_dir)) if template.total_questions() > 0 => {
+        (None, Some(out_dir))
+            if template.total_questions() > 0 || template.candidate_id.is_some() =>
+        {
             Some(out_dir.join("results.json"))
         }
         _ => None,
@@ -916,7 +942,9 @@ pub fn execute_process_command(
 
     let overlay_path: Option<PathBuf> = match (&config.overlay_output, &config.output_dir) {
         (Some(o), _) => Some(o.clone()),
-        (None, Some(out_dir)) if template.total_questions() > 0 => {
+        (None, Some(out_dir))
+            if template.total_questions() > 0 || template.candidate_id.is_some() =>
+        {
             Some(out_dir.join("overlay.png"))
         }
         _ => None,
@@ -1003,7 +1031,7 @@ pub fn execute_process_command(
         }
     }
 
-    // 4. Protection against overwriting input image (even with --overwrite)
+    // 4. Protection against overwriting input image or candidate mapping (even with --overwrite)
     let paths_conflict = |p1: &PathBuf, p2: &PathBuf| -> bool {
         if p1 == p2 {
             return true;
@@ -1057,6 +1085,41 @@ pub fn execute_process_command(
                 "Refusing to overwrite input image '{}' with overlay output",
                 config.image_path.display()
             )));
+        }
+    }
+
+    if let Some(ref map_path) = config.candidate_mapping {
+        if let Some(ref rp) = rectified_path {
+            if paths_conflict(map_path, rp) {
+                return Err(OmniscanError::Config(format!(
+                    "Refusing to overwrite candidate mapping file '{}' with rectified output",
+                    map_path.display()
+                )));
+            }
+        }
+        if let Some(ref dp) = diagnostics_path {
+            if paths_conflict(map_path, dp) {
+                return Err(OmniscanError::Config(format!(
+                    "Refusing to overwrite candidate mapping file '{}' with diagnostics output",
+                    map_path.display()
+                )));
+            }
+        }
+        if let Some(ref resp) = results_path {
+            if paths_conflict(map_path, resp) {
+                return Err(OmniscanError::Config(format!(
+                    "Refusing to overwrite candidate mapping file '{}' with results output",
+                    map_path.display()
+                )));
+            }
+        }
+        if let Some(ref ovp) = overlay_path {
+            if paths_conflict(map_path, ovp) {
+                return Err(OmniscanError::Config(format!(
+                    "Refusing to overwrite candidate mapping file '{}' with overlay output",
+                    map_path.display()
+                )));
+            }
         }
     }
 
@@ -1162,8 +1225,9 @@ pub fn execute_process_command(
         }
     }
 
-    // 11. Execute M4 recognition pipeline if template contains questions and results/overlay are requested
-    let (recognition_report, results_str, overlay_str) = if template.total_questions() > 0
+    // 11. Execute recognition pipeline if template contains questions or candidate ID, and results/overlay are requested
+    let (recognition_report, results_str, overlay_str) = if (template.total_questions() > 0
+        || template.candidate_id.is_some())
         && (results_path.is_some() || overlay_path.is_some())
     {
         let canonical_image = result.rectified_image.image();
@@ -1183,12 +1247,34 @@ pub fn execute_process_command(
             .map_err(OmniscanError::from)?;
 
         let mut timings = recog_result.stage_timings;
+
+        // Candidate ID decoding and identity resolution (M5)
+        let (candidate_id_decoding, candidate_identity, candidate_decoding_result) =
+            if let Some(ref cand_m) = recog_result.measurement.candidate_id {
+                let agg_start = Instant::now();
+                let full_decoding = decode_candidate_id_full(cand_m, &ClassifierConfig::default())?;
+                let identity =
+                    resolve_candidate_identity(&full_decoding.decoded, candidate_mapping.as_ref());
+                let agg_us = agg_start.elapsed().as_micros() as u64;
+                timings.aggregation_us += agg_us;
+                timings.total_recognition_us += agg_us;
+
+                (
+                    Some(full_decoding.decoded.clone()),
+                    Some(identity),
+                    Some(full_decoding),
+                )
+            } else {
+                (None, None, None)
+            };
+
         let ov_written = if let Some(ref ovp) = overlay_path {
             let ov_start = Instant::now();
-            let overlay_buf = render_debug_overlay(
+            let overlay_buf = render_debug_overlay_with_candidate(
                 canonical_image,
                 &recog_result.geometry,
                 &recog_result.responses,
+                candidate_decoding_result.as_ref(),
             )?;
             let ov_us = ov_start.elapsed().as_micros() as u64;
             timings.overlay_rendering_us = ov_us;
@@ -1200,11 +1286,13 @@ pub fn execute_process_command(
             None
         };
 
-        let report = generate_recognition_report(
+        let report = generate_recognition_report_with_candidate_id(
             &template.template_id,
             &config.image_path.display().to_string(),
             &recog_result.responses,
             timings,
+            candidate_id_decoding,
+            candidate_identity,
         );
 
         let res_written = if let Some(ref resp) = results_path {

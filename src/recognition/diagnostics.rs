@@ -10,11 +10,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::candidate::{CandidateIdentityResult, DecodedCandidateId};
 use crate::recognition::aggregation::{QuestionResponse, SheetResponse};
 use crate::recognition::classification::ClassificationState;
 
 /// Schema version string for sheet recognition reports.
-pub const RECOGNITION_REPORT_SCHEMA_VERSION: &str = "omniscan-recognition-report-v1";
+pub const RECOGNITION_REPORT_SCHEMA_VERSION: &str = "omniscan-recognition-report-v2";
 
 /// Overall recognition outcome category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -109,6 +110,12 @@ pub struct SheetRecognitionReport {
     pub source_image: String,
     /// Overall recognition outcome (`success` or `review_required`).
     pub outcome: RecognitionOutcome,
+    /// Optical decoding outcome for candidate ID grid (M5), if present in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_id_decoding: Option<DecodedCandidateId>,
+    /// Identity resolution result from candidate roster mapping (M5), if present in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_identity: Option<CandidateIdentityResult>,
     /// High-level response and bubble count summary.
     pub summary: RecognitionSummary,
     /// Microsecond timing telemetry across all recognition stages.
@@ -137,12 +144,14 @@ impl SheetRecognitionReport {
     }
 }
 
-/// Generates a [`SheetRecognitionReport`] from a [`SheetResponse`] and stage timings.
-pub fn generate_recognition_report(
+/// Generates a [`SheetRecognitionReport`] with optional candidate ID decoding and identity resolution.
+pub fn generate_recognition_report_with_candidate_id(
     template_id: &str,
     source_image: &str,
     responses: &SheetResponse,
     stage_timings: RecognitionStageTimings,
+    candidate_id_decoding: Option<DecodedCandidateId>,
+    candidate_identity: Option<CandidateIdentityResult>,
 ) -> SheetRecognitionReport {
     let mut bubble_counts = BubbleClassificationCounts::default();
 
@@ -158,7 +167,11 @@ pub fn generate_recognition_report(
     }
 
     let review_required_count = responses.review_required_count();
-    let outcome = if review_required_count > 0 {
+    let candidate_review_required = candidate_identity
+        .as_ref()
+        .is_some_and(|c| c.review_required());
+
+    let outcome = if review_required_count > 0 || candidate_review_required {
         RecognitionOutcome::ReviewRequired
     } else {
         RecognitionOutcome::Success
@@ -180,10 +193,29 @@ pub fn generate_recognition_report(
         template_id: template_id.to_string(),
         source_image: source_image.to_string(),
         outcome,
+        candidate_id_decoding,
+        candidate_identity,
         summary,
         stage_timings,
         responses: responses.responses.clone(),
     }
+}
+
+/// Generates a [`SheetRecognitionReport`] from a [`SheetResponse`] and stage timings.
+pub fn generate_recognition_report(
+    template_id: &str,
+    source_image: &str,
+    responses: &SheetResponse,
+    stage_timings: RecognitionStageTimings,
+) -> SheetRecognitionReport {
+    generate_recognition_report_with_candidate_id(
+        template_id,
+        source_image,
+        responses,
+        stage_timings,
+        None,
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -274,5 +306,119 @@ mod tests {
         let deserialized =
             SheetRecognitionReport::from_json(&json).expect("deserialization should succeed");
         assert_eq!(report, deserialized);
+        assert!(deserialized.candidate_id_decoding.is_none());
+        assert!(deserialized.candidate_identity.is_none());
+    }
+
+    #[test]
+    fn test_v1_report_fixture_deserialization() {
+        let v1_json = r#"{
+  "schema_version": "omniscan-recognition-report-v1",
+  "template_id": "standard_exam_v1",
+  "source_image": "/data/scans/sheet_001.png",
+  "outcome": "success",
+  "summary": {
+    "total_questions": 1,
+    "selected_count": 1,
+    "blank_count": 0,
+    "multiple_count": 0,
+    "ambiguous_count": 0,
+    "review_required_count": 0,
+    "mean_confidence": 0.98,
+    "bubble_counts": {
+      "total_bubbles": 4,
+      "filled_count": 1,
+      "blank_count": 3,
+      "uncertain_count": 0
+    }
+  },
+  "stage_timings": {
+    "geometry_resolution_us": 120,
+    "sampling_and_features_us": 4500,
+    "classification_us": 180,
+    "aggregation_us": 140,
+    "overlay_rendering_us": 0,
+    "total_recognition_us": 4940
+  },
+  "responses": [
+    {
+      "question_id": "Q01",
+      "question_number": 1,
+      "question_type": "single_choice",
+      "status": "selected",
+      "state": {
+        "status": "selected",
+        "value": ["A"]
+      },
+      "selected_options": ["A"],
+      "confidence": 0.98,
+      "review_required": false,
+      "review_reason": null,
+      "option_classifications": [
+        {
+          "label": "A",
+          "state": "filled",
+          "reason": "clear_filled",
+          "confidence": 0.98,
+          "review_recommended": false
+        }
+      ]
+    }
+  ]
+}"#;
+
+        let report = SheetRecognitionReport::from_json(v1_json)
+            .expect("v1 report must deserialize cleanly under v2 structs");
+        assert_eq!(report.schema_version, "omniscan-recognition-report-v1");
+        assert_eq!(report.outcome, RecognitionOutcome::Success);
+        assert_eq!(report.template_id, "standard_exam_v1");
+        assert!(report.candidate_id_decoding.is_none());
+        assert!(report.candidate_identity.is_none());
+        assert_eq!(report.responses.len(), 1);
+        assert_eq!(report.responses[0].selected_options, vec!["A"]);
+    }
+
+    #[test]
+    fn test_report_generation_with_candidate_id() {
+        let sheet_resp = SheetResponse {
+            template_id: "tpl_cand".to_string(),
+            responses: vec![],
+        };
+        let timings = RecognitionStageTimings::default();
+
+        let decoded = DecodedCandidateId::Complete {
+            candidate_id: "004271".to_string(),
+            confidence: 0.99,
+            digits: ['0', '0', '4', '2', '7', '1'],
+        };
+
+        let identity = CandidateIdentityResult::Resolved {
+            candidate_id: "004271".to_string(),
+            roll_number: "ROLL-101".to_string(),
+            name: Some("Alice".to_string()),
+            confidence: 0.99,
+        };
+
+        let report = generate_recognition_report_with_candidate_id(
+            "tpl_cand",
+            "cand.png",
+            &sheet_resp,
+            timings,
+            Some(decoded.clone()),
+            Some(identity.clone()),
+        );
+
+        assert_eq!(report.schema_version, RECOGNITION_REPORT_SCHEMA_VERSION);
+        assert_eq!(report.outcome, RecognitionOutcome::Success);
+        assert_eq!(report.candidate_id_decoding, Some(decoded));
+        assert_eq!(report.candidate_identity, Some(identity));
+
+        let json = report.to_json_pretty().expect("serialization");
+        assert!(json.contains("\"omniscan-recognition-report-v2\""));
+        assert!(json.contains("\"candidate_id\": \"004271\""));
+        assert!(json.contains("\"roll_number\": \"ROLL-101\""));
+
+        let roundtrip = SheetRecognitionReport::from_json(&json).expect("deserialization");
+        assert_eq!(report, roundtrip);
     }
 }

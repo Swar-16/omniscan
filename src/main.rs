@@ -1,6 +1,7 @@
 //! OMNISCAN CLI entry point.
 
 use clap::Parser;
+use omniscan::candidate::CandidateIdentityResult;
 use omniscan::cli::{Cli, Commands};
 use omniscan::error::{ImageError, OmniscanError, Result};
 use omniscan::imaging::{
@@ -58,6 +59,7 @@ fn run(cli: Cli) -> Result<()> {
             border_mode,
             answer_key,
             overwrite,
+            candidate_mapping,
         } => {
             let config = ProcessCommandConfig {
                 image_path: image,
@@ -72,6 +74,7 @@ fn run(cli: Cli) -> Result<()> {
                 border_mode,
                 answer_key,
                 overwrite,
+                candidate_mapping,
             };
             process_command(&config)?;
             Ok(())
@@ -289,6 +292,65 @@ fn process_command(config: &ProcessCommandConfig) -> Result<()> {
             "  Review Required:    {} question(s)",
             report.summary.review_required_count
         );
+        if let Some(ref identity) = report.candidate_identity {
+            match identity {
+                CandidateIdentityResult::Resolved {
+                    candidate_id,
+                    roll_number,
+                    name,
+                    confidence,
+                } => {
+                    let name_str = name.as_deref().unwrap_or("N/A");
+                    println!(
+                        "  Candidate ID:       {} (Roll: {}, Name: {}, Conf: {:.1}%)",
+                        candidate_id,
+                        roll_number,
+                        name_str,
+                        confidence * 100.0
+                    );
+                }
+                CandidateIdentityResult::DecodedOnly {
+                    candidate_id,
+                    confidence,
+                } => {
+                    println!(
+                        "  Candidate ID:       {} (Decoded only, Conf: {:.1}%)",
+                        candidate_id,
+                        confidence * 100.0
+                    );
+                }
+                CandidateIdentityResult::UnknownCode {
+                    candidate_id,
+                    confidence,
+                } => {
+                    println!(
+                        "  Candidate ID:       {} (Unknown code, Conf: {:.1}%) [REVIEW REQUIRED]",
+                        candidate_id,
+                        confidence * 100.0
+                    );
+                }
+                CandidateIdentityResult::Ambiguous {
+                    display_code,
+                    reason,
+                    ..
+                } => {
+                    println!(
+                        "  Candidate ID:       {} (Ambiguous: {:?}) [REVIEW REQUIRED]",
+                        display_code, reason
+                    );
+                }
+                CandidateIdentityResult::Unresolved {
+                    display_code,
+                    reason,
+                    ..
+                } => {
+                    println!(
+                        "  Candidate ID:       {} (Unresolved: {:?}) [REVIEW REQUIRED]",
+                        display_code, reason
+                    );
+                }
+            }
+        }
         println!(
             "  Mean Confidence:    {:.1}%",
             report.summary.mean_confidence * 100.0
