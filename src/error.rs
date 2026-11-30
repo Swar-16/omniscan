@@ -121,6 +121,12 @@ impl From<crate::candidate::error::CandidateDecodingError> for OmniscanError {
     }
 }
 
+impl From<crate::evaluation::EvaluationError> for OmniscanError {
+    fn from(err: crate::evaluation::EvaluationError) -> Self {
+        OmniscanError::Scoring(err.to_string())
+    }
+}
+
 /// Root error type representing all failure modes in OMNISCAN.
 #[derive(Debug, Error)]
 pub enum OmniscanError {

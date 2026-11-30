@@ -7,6 +7,7 @@ pub mod candidate;
 pub mod cli;
 pub mod core;
 pub mod error;
+pub mod evaluation;
 pub mod imaging;
 pub mod labels;
 pub mod layout;
@@ -27,6 +28,12 @@ pub use candidate::{
 };
 pub use cli::{Cli, Commands, PreprocessMethod};
 pub use error::{ImageError, OmniscanError, Result};
+pub use evaluation::{
+    validate_answer_key_against_template, AnswerKey, AnswerKeyBuilder, AnswerKeyBuilderError,
+    AnswerKeyQuestion, EvaluationError, MarkingRule, MarkingRuleValidationError,
+    PartialCreditPolicy, Score, ScoreError, ScoreParseError, ValidationOptions,
+    CURRENT_ANSWER_KEY_SCHEMA_VERSION,
+};
 pub use imaging::{
     adaptive_gaussian_threshold, adaptive_gaussian_threshold_default, compute_latency_stats,
     decode_gray_image, decode_image, decode_image_with_order, execute_preprocess,
