@@ -81,8 +81,7 @@ fn test_02_coordinate_mapping_and_ordering() {
     for col in &resolved.columns {
         let expected_col_x =
             (layout.origin.x + (col.column_index as f64) * layout.column_spacing) * (w as f64);
-        for row in 0..10 {
-            let digit = &col.digits[row];
+        for (row, digit) in col.digits.iter().enumerate().take(10) {
             let expected_row_y = (layout.origin.y + (row as f64) * layout.row_spacing) * (h as f64);
 
             assert!((digit.geometry.center.x - expected_col_x).abs() < 1e-6);
