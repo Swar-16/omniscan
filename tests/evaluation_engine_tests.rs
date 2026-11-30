@@ -885,6 +885,7 @@ fn test_23_evaluate_recognition_report_integration() {
             name: Some("Bob".to_string()),
             confidence: 0.99,
         }),
+        evaluation: None,
         summary: RecognitionSummary {
             total_questions: 1,
             selected_count: 1,

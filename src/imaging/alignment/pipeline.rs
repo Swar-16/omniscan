@@ -32,6 +32,7 @@ use thiserror::Error;
 use crate::candidate::{decode_candidate_id_full, resolve_candidate_identity, CandidateMapping};
 use crate::cli::{BinarizationChoice, BorderChoice, InterpolationChoice};
 use crate::error::{ImageError, OmniscanError};
+use crate::evaluation::AssessmentEvaluation;
 use crate::imaging::alignment::correspondence::{
     establish_correspondence, CanonicalCorner, OrientationResolution,
 };
@@ -781,6 +782,10 @@ pub struct ProcessCommandResult {
     pub results_path: Option<String>,
     /// Path where the visual debug overlay image was written (if generated).
     pub overlay_path: Option<String>,
+    /// Assessment evaluation result against answer key (None if answer key was not supplied).
+    pub evaluation: Option<AssessmentEvaluation>,
+    /// Path where the evaluation report JSON was written (if generated).
+    pub evaluation_path: Option<String>,
 }
 
 impl Deref for ProcessCommandResult {
@@ -805,6 +810,8 @@ pub struct ProcessCommandConfig {
     pub interpolation: InterpolationChoice,
     pub border_mode: BorderChoice,
     pub answer_key: Option<PathBuf>,
+    pub allow_partial_key: bool,
+    pub evaluation_output: Option<PathBuf>,
     pub overwrite: bool,
     pub candidate_mapping: Option<PathBuf>,
 }
@@ -855,6 +862,20 @@ pub fn execute_process_command(
         None => None,
     };
 
+    // 2b. Early answer-key validation (fail-fast before image decoding per ADR-013)
+    let answer_key_opt = if let Some(ref key_path) = config.answer_key {
+        let key = crate::cli::load_answer_key(key_path, Some(&template.template_id))?;
+        let validation_opts = crate::evaluation::ValidationOptions {
+            require_all_questions: !config.allow_partial_key,
+            strict_template_id: true,
+            allow_alternative_keys: false,
+        };
+        key.validate_against_template(&template, &validation_opts)?;
+        Some(key)
+    } else {
+        None
+    };
+
     // 3. Validate input image path
     if !config.image_path.exists() {
         return Err(ImageError::FileNotFound {
@@ -889,6 +910,7 @@ pub fn execute_process_command(
         && config.diagnostics_output.is_none()
         && config.results_output.is_none()
         && config.overlay_output.is_none()
+        && config.evaluation_output.is_none()
     {
         return Err(OmniscanError::Config(
             "Missing output location: please provide --output <DIR> or --rectified-output <FILE> / --diagnostics-output <FILE>".to_string(),
@@ -946,6 +968,20 @@ pub fn execute_process_command(
             if template.total_questions() > 0 || template.candidate_id.is_some() =>
         {
             Some(out_dir.join("overlay.png"))
+        }
+        _ => None,
+    };
+
+    let evaluation_path: Option<PathBuf> = match (
+        &config.evaluation_output,
+        &config.output_dir,
+        &config.answer_key,
+    ) {
+        (Some(e), _, _) => Some(e.clone()),
+        (None, Some(out_dir), Some(_))
+            if template.total_questions() > 0 || template.candidate_id.is_some() =>
+        {
+            Some(out_dir.join("evaluation.json"))
         }
         _ => None,
     };
@@ -1011,11 +1047,12 @@ pub fn execute_process_command(
     }
 
     // Ensure output parent directories exist
-    let all_paths: [&Option<PathBuf>; 4] = [
+    let all_paths: [&Option<PathBuf>; 5] = [
         &rectified_path,
         &diagnostics_path,
         &results_path,
         &overlay_path,
+        &evaluation_path,
     ];
     for p in all_paths.into_iter().flatten() {
         if let Some(parent) = p.parent() {
@@ -1031,7 +1068,7 @@ pub fn execute_process_command(
         }
     }
 
-    // 4. Protection against overwriting input image or candidate mapping (even with --overwrite)
+    // 4. Protection against overwriting inputs or candidate mapping / answer key (even with --overwrite)
     let paths_conflict = |p1: &PathBuf, p2: &PathBuf| -> bool {
         if p1 == p2 {
             return true;
@@ -1087,6 +1124,14 @@ pub fn execute_process_command(
             )));
         }
     }
+    if let Some(ref ep) = evaluation_path {
+        if paths_conflict(&config.image_path, ep) {
+            return Err(OmniscanError::Config(format!(
+                "Refusing to overwrite input image '{}' with evaluation output",
+                config.image_path.display()
+            )));
+        }
+    }
 
     if let Some(ref map_path) = config.candidate_mapping {
         if let Some(ref rp) = rectified_path {
@@ -1119,6 +1164,33 @@ pub fn execute_process_command(
                     "Refusing to overwrite candidate mapping file '{}' with overlay output",
                     map_path.display()
                 )));
+            }
+        }
+        if let Some(ref ep) = evaluation_path {
+            if paths_conflict(map_path, ep) {
+                return Err(OmniscanError::Config(format!(
+                    "Refusing to overwrite candidate mapping file '{}' with evaluation output",
+                    map_path.display()
+                )));
+            }
+        }
+    }
+
+    if let Some(ref key_path) = config.answer_key {
+        for (out_name, out_opt) in [
+            ("rectified output", &rectified_path),
+            ("diagnostics output", &diagnostics_path),
+            ("results output", &results_path),
+            ("overlay output", &overlay_path),
+            ("evaluation output", &evaluation_path),
+        ] {
+            if let Some(out_p) = out_opt {
+                if paths_conflict(key_path, out_p) {
+                    return Err(OmniscanError::Config(format!(
+                        "Refusing to overwrite answer key '{}' with {out_name}",
+                        key_path.display()
+                    )));
+                }
             }
         }
     }
@@ -1226,7 +1298,9 @@ pub fn execute_process_command(
     }
 
     // 11. Execute recognition pipeline if template contains questions or candidate ID, and results/overlay are requested
-    let (recognition_report, results_str, overlay_str) = if (template.total_questions() > 0
+    let (recognition_report, results_str, overlay_str, eval_res, eval_str) = if (template
+        .total_questions()
+        > 0
         || template.candidate_id.is_some())
         && (results_path.is_some() || overlay_path.is_some())
     {
@@ -1295,8 +1369,33 @@ pub fn execute_process_command(
             candidate_identity,
         );
 
+        let (final_report, eval_res, eval_written) = if let Some(ref key) = answer_key_opt {
+            let assessment_eval = crate::evaluation::evaluate_recognition_report(&report, key)?;
+            let written_str = if let Some(ref ep) = evaluation_path {
+                let json = serde_json::to_string_pretty(&assessment_eval).map_err(|e| {
+                    OmniscanError::Config(format!(
+                        "Failed to serialize evaluation report JSON: {e}"
+                    ))
+                })?;
+                fs::write(ep, json).map_err(|e| ImageError::IoError {
+                    path: ep.display().to_string(),
+                    message: format!("Failed to write evaluation report JSON: {e}"),
+                })?;
+                Some(ep.display().to_string())
+            } else {
+                None
+            };
+            (
+                report.with_evaluation(assessment_eval.clone()),
+                Some(assessment_eval),
+                written_str,
+            )
+        } else {
+            (report, None, None)
+        };
+
         let res_written = if let Some(ref resp) = results_path {
-            let json = report.to_json_pretty().map_err(|e| {
+            let json = final_report.to_json_pretty().map_err(|e| {
                 OmniscanError::Config(format!("Failed to serialize recognition JSON: {e}"))
             })?;
             fs::write(resp, json).map_err(|e| ImageError::IoError {
@@ -1308,9 +1407,15 @@ pub fn execute_process_command(
             None
         };
 
-        (Some(report), res_written, ov_written)
+        (
+            Some(final_report),
+            res_written,
+            ov_written,
+            eval_res,
+            eval_written,
+        )
     } else {
-        (None, None, None)
+        (None, None, None, None, None)
     };
 
     Ok(ProcessCommandResult {
@@ -1318,5 +1423,7 @@ pub fn execute_process_command(
         recognition: recognition_report,
         results_path: results_str,
         overlay_path: overlay_str,
+        evaluation: eval_res,
+        evaluation_path: eval_str,
     })
 }
